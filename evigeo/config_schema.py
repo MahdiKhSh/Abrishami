@@ -1,0 +1,308 @@
+"""Configuration schema, environment-variable interpolation, and SHA-256 hashing."""
+
+from __future__ import annotations
+
+from copy import deepcopy
+import hashlib
+import json
+import os
+import re
+from typing import Any, Dict, Iterable, List, Optional
+
+import yaml
+
+
+_ENV_PATTERN = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}")
+
+
+DEFAULT_CONFIG: Dict[str, Any] = {
+    "experiment_id": "unnamed_experiment",
+    "stage": "pilot10",  # "eval_only" | "pilot10" | "full100" | "ablation"
+    "description": "",
+    "seed": 2026,
+    "deterministic_cudnn": False,
+    # Dataset & splits
+    "dataset": "cityscapes",
+    "data_root": "${CITYSCAPES_ROOT:-/data/datasets/cityscapes}",
+    "nclass": 19,
+    "ignore_index": 255,
+    "crop_size": 798,
+    "labeled_id_path": "splits/cityscapes/1_16/labeled.txt",
+    "unlabeled_id_path": "splits/cityscapes/1_16/unlabeled.txt",
+    "val_id_path": "splits/cityscapes/val.txt",
+    # Model & initialization
+    "model": "dpt",
+    "backbone": "dinov2_base",
+    "pretrained_backbone_path": "${PRETRAINED_DIR:-/data/models/unimatch_v2/pretrained}/dinov2_base.pth",
+    "lock_backbone": False,
+    "freeze_unused_mask_token": True,
+    "comp_drop_mode": "independent_bernoulli",  # "legacy_batch_quota" | "independent_bernoulli"
+    "comp_drop_prob": 0.5,
+    # Training & single-GPU A100 adaptation
+    "epochs": 180,
+    "batch_size": 2,             # Micro-batch size per GPU
+    "grad_accum_steps": 4,       # 2 * 4 = 8 labeled + 8 unlabeled global batch on 1x A100
+    "virtual_ddp_world_size": 4, # Pad epoch length to exact 4-GPU DDP step count (349 on 1/16)
+    "num_workers": 4,
+    "persistent_workers": True,
+    "pin_memory": True,
+    "lr": 5.0e-6,
+    "lr_multi": 40.0,
+    "weight_decay": 0.01,
+    "poly_power": 0.9,
+    "ema_decay_cap": 0.996,
+    "grad_clip_norm": None,      # Optional safety clip (None preserves exact baseline)
+    "conf_thresh": 0.95,
+    "unlabeled_loss_weight": 1.0,
+    "criterion": {
+        "name": "OHEM",
+        "kwargs": {
+            "ignore_index": 255,
+            "thresh": 0.7,
+            "min_kept": 200000,
+            "scale_min_kept_by_batch": True,
+            "ref_pixels": 1273608,  # 2 * 798 * 798
+        },
+    },
+    # Precision & performance
+    "amp": {
+        "enabled": True,
+        "dtype": "bfloat16",     # "bfloat16" | "float16" | "float32"
+        "fp32_loss_and_ema": True,
+    },
+    # Evaluation & logging
+    "eval": {
+        "eval_mode": "sliding_window",
+        "eval_every_epochs": 1,
+        "multiplier": 14,
+        "compute_boundary_iou": True,
+        "boundary_dilation_px": 3,
+        "compute_calibration": True,
+        "ece_bins": 15,
+    },
+    "logging": {
+        "save_path": "${OUTPUT_ROOT:-/data/outputs/unimatch_v2}/unnamed_experiment",
+        "log_interval_Divisor": 8,
+        "use_tensorboard": True,
+    },
+    # Research switches: ALL disabled by default so baseline configs stay 100% pure
+    "research": {
+        "method_variant": "baseline",  # "baseline" | "evigeo"
+        "uses_external_pretrained_model": False,
+        "eadr": {
+            "enabled": False,
+            "use_dirichlet_head": True,
+            "evi_hidden_dim": 64,
+            "evi_loss_weight": 0.05,
+            "evi_kl_weight": 0.02,
+            "evi_kl_anneal_epochs": 10,
+            "evi_feat_grad_scale": 0.0,  # 0.0 = stop-gradient into DPT features (safe for OHEM)
+            "use_class_adaptive_thresh": True,
+            "tau_base": 0.95,
+            "tau_min": 0.82,
+            "tau_max": 0.95,
+            "class_gamma": 0.25,
+            "ema_class_momentum": 0.995,
+            "vacuity_strict_max": 0.65,
+            "vacuity_recover_max": 0.35,
+            "use_dual_view_agreement": True,
+            "agreement_recover_min": 0.82,
+            "entropy_exp": 0.5,
+            "vacuity_exp": 0.5,
+            "agreement_exp": 0.5,
+            "warmup_epochs": 2,
+        },
+        "pgc": {
+            "enabled": False,
+            "cutmix_seam_suppress": True,
+            "seam_radius_px": 3,
+            "seam_suppress_alpha": 0.75,
+            "chromatic_boundary_boost": True,
+            "boundary_boost_lambda": 0.5,
+            "grad_sigma": 0.25,
+            "bounded_tail_focus": True,
+            "tail_power": 0.15,
+            "tail_max_mult": 1.5,
+            "normalize_weights": True,
+            "reliability_cutmix": False,
+            "rel_cutmix_candidates": 4,
+        },
+        "grad_harmonizer": {
+            "enabled": False,
+            "monitor_only": False,
+            "conflict_damping_eta": 0.5,
+            "min_unlabeled_scale": 0.5,
+            "ema_smoothing": 0.9,
+        },
+        "temporal_anchor": {
+            "enabled": False,
+            "slow_ema_decay": 0.9992,
+            "disagreement_penalty": 0.3,
+        },
+    },
+}
+
+
+def _expand_env_vars(obj: Any) -> Any:
+    """Recursively expand ${VAR:-default} expressions in strings."""
+    if isinstance(obj, str):
+        def _repl(match: re.Match) -> str:
+            var_name = match.group(1)
+            default_val = match.group(2) if match.group(2) is not None else ""
+            return os.environ.get(var_name, default_val)
+        return _ENV_PATTERN.sub(_repl, obj)
+    if isinstance(obj, dict):
+        return {k: _expand_env_vars(v) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [_expand_env_vars(v) for v in obj]
+    return obj
+
+
+def _deep_merge(base: Dict[str, Any], override: Dict[str, Any]) -> Dict[str, Any]:
+    """Recursively merge override dictionary into a copy of base."""
+    merged = deepcopy(base)
+    for k, v in override.items():
+        if k == "_base_":
+            continue
+        if isinstance(v, dict) and isinstance(merged.get(k), dict):
+            merged[k] = _deep_merge(merged[k], v)
+        else:
+            merged[k] = deepcopy(v)
+    return merged
+
+
+def _load_yaml_with_base(path: str, visited: Optional[set] = None) -> Dict[str, Any]:
+    abs_path = os.path.abspath(path)
+    if visited is None:
+        visited = set()
+    if abs_path in visited:
+        raise ValueError(f"Circular _base_ inheritance detected at {abs_path}")
+    visited.add(abs_path)
+
+    with open(abs_path, "r", encoding="utf-8") as f:
+        raw = yaml.safe_load(f) or {}
+    if not isinstance(raw, dict):
+        raise ValueError(f"Configuration file {abs_path} must contain a YAML mapping.")
+
+    if "_base_" in raw and raw["_base_"]:
+        base_rel = raw["_base_"]
+        base_path = (
+            base_rel
+            if os.path.isabs(base_rel)
+            else os.path.join(os.path.dirname(abs_path), base_rel)
+        )
+        parent = _load_yaml_with_base(base_path, visited=visited)
+        return _deep_merge(parent, raw)
+    return raw
+
+
+def _parse_scalar(val_str: str) -> Any:
+    low = val_str.lower()
+    if low == "true":
+        return True
+    if low == "false":
+        return False
+    if low in ("none", "null"):
+        return None
+    try:
+        return int(val_str)
+    except ValueError:
+        pass
+    try:
+        return float(val_str)
+    except ValueError:
+        pass
+    return val_str
+
+
+def apply_cli_overrides(cfg: Dict[str, Any], overrides: Optional[Iterable[str]]) -> Dict[str, Any]:
+    """Apply dot-separated key=value CLI overrides cleanly."""
+    if not overrides:
+        return cfg
+    out = deepcopy(cfg)
+    for item in overrides:
+        if "=" not in item:
+            raise ValueError(f"Invalid CLI override '{item}': expected key.subkey=value")
+        key_path, raw_val = item.split("=", 1)
+        keys = key_path.strip().split(".")
+        cursor = out
+        for k in keys[:-1]:
+            if k not in cursor or not isinstance(cursor[k], dict):
+                cursor[k] = {}
+            cursor = cursor[k]
+        cursor[keys[-1]] = _parse_scalar(raw_val.strip())
+    return out
+
+
+def validate_config(cfg: Dict[str, Any]) -> None:
+    """Validate scientific and architectural invariants on configuration."""
+    backbone = cfg["backbone"]
+    patch_size = 16 if backbone.startswith("dinov3_") else 14
+    if cfg["crop_size"] % patch_size != 0:
+        raise ValueError(
+            f"crop_size={cfg['crop_size']} must be divisible by patch_size={patch_size} for backbone={backbone}"
+        )
+    if cfg["batch_size"] < 1:
+        raise ValueError(f"batch_size must be >= 1, got {cfg['batch_size']}")
+    if cfg["grad_accum_steps"] < 1:
+        raise ValueError(f"grad_accum_steps must be >= 1, got {cfg['grad_accum_steps']}")
+    if not (0.0 <= float(cfg["conf_thresh"]) <= 1.0):
+        raise ValueError(f"conf_thresh must be in [0, 1], got {cfg['conf_thresh']}")
+
+    variant = cfg["research"]["method_variant"]
+    if variant not in ("baseline", "evigeo"):
+        raise ValueError(f"Unknown research.method_variant='{variant}'")
+
+    if variant == "baseline":
+        # Guard: ensure no research loss/weighting module was accidentally turned on in a baseline run!
+        eadr_on = bool(cfg["research"]["eadr"]["enabled"])
+        pgc_on = bool(cfg["research"]["pgc"]["enabled"])
+        gh_on = bool(cfg["research"]["grad_harmonizer"]["enabled"]) and not bool(
+            cfg["research"]["grad_harmonizer"]["monitor_only"]
+        )
+        ta_on = bool(cfg["research"]["temporal_anchor"]["enabled"])
+        if any([eadr_on, pgc_on, gh_on, ta_on]):
+            raise ValueError(
+                "Configuration mismatch: research.method_variant='baseline' cannot enable active "
+                "research modules (eadr/pgc/grad_harmonizer/temporal_anchor). Set method_variant='evigeo'."
+            )
+
+
+def load_experiment_config(
+    config_path: str,
+    cli_overrides: Optional[List[str]] = None,
+    expand_env: bool = True,
+) -> Dict[str, Any]:
+    """Load YAML config with defaults, _base_ inheritance, CLI overrides, and validation."""
+    user_cfg = _load_yaml_with_base(config_path)
+    merged = _deep_merge(DEFAULT_CONFIG, user_cfg)
+    merged = apply_cli_overrides(merged, cli_overrides)
+    if expand_env:
+        merged = _expand_env_vars(merged)
+    validate_config(merged)
+    return merged
+
+
+def compute_config_hash(cfg: Dict[str, Any]) -> str:
+    """Compute canonical SHA-256 of semantic configuration (excluding volatile paths)."""
+    filtered = deepcopy(cfg)
+    # Exclude pure output directory strings so moving output folders doesn't change scientific identity
+    if "logging" in filtered and isinstance(filtered["logging"], dict):
+        filtered["logging"].pop("save_path", None)
+    filtered.pop("data_root", None)
+    canonical = json.dumps(filtered, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def compute_file_sha256(path: str, chunk_size: int = 1 << 20) -> str:
+    """Compute SHA-256 digest of a file on disk."""
+    if not os.path.isfile(path):
+        return "MISSING"
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        while True:
+            chunk = f.read(chunk_size)
+            if not chunk:
+                break
+            h.update(chunk)
+    return h.hexdigest()
