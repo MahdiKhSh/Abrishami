@@ -47,6 +47,26 @@ class Attention(nn.Module):
         self.proj_drop = nn.Dropout(proj_drop)
 
     def forward(self, x: Tensor) -> Tensor:
+        # CUDA_SDPA_OPTIMIZATION
+        if x.is_cuda:
+            B, N, C = x.shape
+            qkv = self.qkv(x).reshape(
+                B, N, 3, self.num_heads,
+                C // self.num_heads
+            ).permute(2, 0, 3, 1, 4)
+
+            q, k, v = qkv.unbind(0)
+
+            y = nn.functional.scaled_dot_product_attention(
+                q, k, v,
+                dropout_p=self.attn_drop.p if self.training else 0.0,
+                is_causal=False,
+                scale=self.scale,
+            )
+
+            y = y.transpose(1, 2).reshape(B, N, C)
+            return self.proj_drop(self.proj(y))
+
         B, N, C = x.shape
         qkv = self.qkv(x).reshape(B, N, 3, self.num_heads, C // self.num_heads).permute(2, 0, 3, 1, 4)
 

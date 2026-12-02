@@ -121,6 +121,9 @@ class EviGeoDPT(nn.Module):
             out_channels=list(out_channels),
         )
 
+        # Freeze unused deepest DPT skip branch.
+        self.head.scratch.refinenet4.resConfUnit1.requires_grad_(False)
+
         if self.enable_evi_head:
             self.aux_evi_head: Optional[AuxiliaryDirichletHead] = AuxiliaryDirichletHead(
                 in_features=features,
