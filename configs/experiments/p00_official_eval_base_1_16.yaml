@@ -1,0 +1,9 @@
+_base_: _base_cityscapes_dinov2_base.yaml
+experiment_id: P00_official_eval_dinov2_base_1_16
+stage: eval_only
+description: "Preliminary evaluation of official UniMatch-V2 DINOv2-Base 1/16 checkpoint on all 500 Cityscapes val images"
+seed: 2026
+labeled_id_path: splits/cityscapes/1_16/labeled.txt
+unlabeled_id_path: splits/cityscapes/1_16/unlabeled.txt
+logging:
+  save_path: "${OUTPUT_ROOT:-/data/outputs/unimatch_v2}/P00_official_eval_dinov2_base_1_16"

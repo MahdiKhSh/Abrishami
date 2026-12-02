@@ -1,0 +1,8 @@
+_base_: f01_full_baseline_base_1_16.yaml
+experiment_id: F01_full_baseline_dinov2_base_1_16_fp32_ref
+description: "Pure FP32 Reference Configuration for Single-A100 UniMatch V2 Baseline (if AMP equivalence verification is needed)"
+amp:
+  enabled: false
+  dtype: float32
+logging:
+  save_path: "${OUTPUT_ROOT:-/data/outputs/unimatch_v2}/F01_full_baseline_dinov2_base_1_16_fp32_ref"

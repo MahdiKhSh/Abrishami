@@ -1,0 +1,25 @@
+_base_: _base_cityscapes_dinov2_base.yaml
+experiment_id: P04_pilot10_ablation_pgc_only
+stage: pilot10_ablation
+description: "Stage 1 Ablation — Baseline + Component 2 (PGC: Patch-Seam & Chromatic-Geometric Hard Consistency) only"
+seed: 2026
+labeled_id_path: splits/cityscapes_pilot10/1_16/labeled.txt
+unlabeled_id_path: splits/cityscapes_pilot10/1_16/unlabeled.txt
+epochs: 180
+schedule_epochs: 180
+stop_at_epoch: 60
+logging:
+  save_path: "${OUTPUT_ROOT:-/data/outputs/unimatch_v2}/P04_pilot10_ablation_pgc_only"
+research:
+  method_variant: evigeo
+  eadr:
+    enabled: false
+  pgc:
+    enabled: true
+    cutmix_seam_suppress: true
+    chromatic_boundary_boost: true
+    bounded_tail_focus: true
+    normalize_weights: true
+  grad_harmonizer:
+    enabled: true
+    monitor_only: true

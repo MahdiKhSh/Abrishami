@@ -1,0 +1,31 @@
+_base_: _base_cityscapes_dinov2_base.yaml
+experiment_id: P02_pilot10_evigeo_dinov2_base_1_16
+stage: pilot10
+description: "Stage 1 Pilot (10% subset: 19 labeled + 279 unlabeled) — Proposed EviGeo-SSL (EADR + PGC + DecGradProj)"
+seed: 2026
+labeled_id_path: splits/cityscapes_pilot10/1_16/labeled.txt
+unlabeled_id_path: splits/cityscapes_pilot10/1_16/unlabeled.txt
+epochs: 180
+schedule_epochs: 180
+stop_at_epoch: 60  # Matched 60-epoch screening horizon; resumable seamlessly to 180 epochs
+logging:
+  save_path: "${OUTPUT_ROOT:-/data/outputs/unimatch_v2}/P02_pilot10_evigeo_dinov2_base_1_16"
+research:
+  method_variant: evigeo
+  uses_external_pretrained_model: false
+  eadr:
+    enabled: true
+    use_dirichlet_head: true
+    use_class_adaptive_thresh: true
+    use_dual_view_agreement: true
+    warmup_epochs: 2
+  pgc:
+    enabled: true
+    cutmix_seam_suppress: true
+    chromatic_boundary_boost: true
+    bounded_tail_focus: true
+    normalize_weights: true
+    reliability_cutmix: false
+  grad_harmonizer:
+    enabled: true
+    monitor_only: false

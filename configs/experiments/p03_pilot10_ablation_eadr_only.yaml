@@ -1,0 +1,24 @@
+_base_: _base_cityscapes_dinov2_base.yaml
+experiment_id: P03_pilot10_ablation_eadr_only
+stage: pilot10_ablation
+description: "Stage 1 Ablation — Baseline + Component 1 (EADR: Evidential-Agreement Distributional Reliability) only"
+seed: 2026
+labeled_id_path: splits/cityscapes_pilot10/1_16/labeled.txt
+unlabeled_id_path: splits/cityscapes_pilot10/1_16/unlabeled.txt
+epochs: 180
+schedule_epochs: 180
+stop_at_epoch: 60
+logging:
+  save_path: "${OUTPUT_ROOT:-/data/outputs/unimatch_v2}/P03_pilot10_ablation_eadr_only"
+research:
+  method_variant: evigeo
+  eadr:
+    enabled: true
+    use_dirichlet_head: true
+    use_class_adaptive_thresh: true
+    use_dual_view_agreement: true
+  pgc:
+    enabled: false
+  grad_harmonizer:
+    enabled: true
+    monitor_only: true

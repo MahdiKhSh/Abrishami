@@ -1,0 +1,19 @@
+_base_: f02_full_evigeo_base_1_16.yaml
+experiment_id: X01_backbone_dinov3_base_evigeo_1_16
+stage: backbone_track_x
+description: "ISOLATED Track-X Backbone Study — DINOv3-Base (patch_size=16, 4 registers, crop_size=800). Never mix with DINOv2-Base primary SSL claims!"
+backbone: dinov3_base
+crop_size: 800
+pretrained_backbone_path: "${PRETRAINED_DIR:-/data/models/unimatch_v2/pretrained}/dinov3_vitb16_pretrain.pth"
+criterion:
+  name: OHEM
+  kwargs:
+    ignore_index: 255
+    thresh: 0.7
+    min_kept: 200000
+    scale_min_kept_by_batch: true
+    ref_pixels: 1280000  # 2 * 800 * 800
+eval:
+  multiplier: 16
+logging:
+  save_path: "${OUTPUT_ROOT:-/data/outputs/unimatch_v2}/X01_backbone_dinov3_base_evigeo_1_16"

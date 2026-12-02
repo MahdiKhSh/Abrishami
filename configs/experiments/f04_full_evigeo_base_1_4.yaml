@@ -1,0 +1,7 @@
+_base_: f02_full_evigeo_base_1_16.yaml
+experiment_id: F04_full_evigeo_dinov2_base_1_4
+description: "Stage 2 Extension — Official Cityscapes 1/4 Split (744 labeled + 2231 unlabeled) — EviGeo-SSL"
+labeled_id_path: splits/cityscapes/1_4/labeled.txt
+unlabeled_id_path: splits/cityscapes/1_4/unlabeled.txt
+logging:
+  save_path: "${OUTPUT_ROOT:-/data/outputs/unimatch_v2}/F04_full_evigeo_dinov2_base_1_4"
