@@ -12,7 +12,8 @@ Resolves two structural optimization bottlenecks on Cityscapes:
      `loss_u` over 100% of pixels (`~0.02`, 85%+ trivial road/sky interiors). Our
      `compute_double_verified_unsup_loss` mines informative hard boundary/small-object pixels
      strictly within the double-verified (classifier + unit-prototype) safe set with an upper
-     per-pixel CE guard (`max_ce_cap`) so suspected pseudo-label outliers are never amplified.
+     per-pixel CE guard (`max_ce_cap`) and index-based Top-K quota filling so neither outlier
+     pseudo-label errors nor BF16 tie plateaus corrupt hard mining.
 """
 
 from __future__ import annotations
@@ -68,7 +69,9 @@ class PresentClassSoftIoULoss(nn.Module):
         inter_all = torch.scatter_add(zeros_k, 0, target_v, target_prob)   # (K,)
         gt_sum_all = counts.to(dtype=torch.float32)                        # (K,)
 
-        union_all = prob_sum_all + gt_sum_all - inter_all
+        # Guard `(prob_sum_all - inter_all)` >= 0 against parallel FP32 reduction rounding
+        fp_sum_all = (prob_sum_all - inter_all).clamp_min(0.0)
+        union_all = fp_sum_all + gt_sum_all
         iou_present = (inter_all[present] + self.smooth) / (union_all[present] + self.smooth)
         return (1.0 - iou_present).mean()
 
@@ -90,11 +93,18 @@ def compute_double_verified_unsup_loss(
     restricted strictly to double-verified pixels (`double_verified_mask == True` and
     `pixel_loss <= max_ce_cap`).
 
-    Args:
-        pixel_loss: (B, H, W) non-negative FP32 per-pixel consistency loss (hard or soft CE).
-        weights: (B, H, W) FP32 reliability weights in [0, 1].
-        valid_mask: (B, H, W) boolean non-ignore mask (`ign != 255`).
-        double_verified_mask: (B, H, W) boolean mask of prototype-verified or GT-pasted pixels.
+    Selection & Normalization Rules:
+      - All double-verified candidate pixels with unweighted `pixel_loss >= hard_thresh_ce`
+        (`-ln(0.70) = 0.3567`) and `pixel_loss <= max_ce_cap` are genuinely hard.
+      - If `n_hard >= k_keep` (`k_keep = min(n_cand, eff_min_kept)`), keep ALL `n_hard`
+        pixels above `hard_thresh_ce` (never sweeping sub-threshold pixels).
+      - If `n_hard < k_keep`, select ALL `n_hard` pixels plus the exact `(k_keep - n_hard)`
+        highest-loss remaining candidates via index-based `torch.topk` with deterministic
+        spatially uniform tie-breaking (preventing equal-value/BF16 tie plateaus from
+        inflating the kept set beyond `k_keep` or biasing ties toward top-row sky pixels).
+      - Normalize `loss_hard` by `max(n_selected, eff_min_kept)`, which equals exact `.mean()`
+        whenever `n_cand >= eff_min_kept` while preventing gradient spikes when `n_cand << eff_min_kept`
+        during early Epoch-0 warmup steps.
     """
     n_val = int(valid_mask.sum().item())
     if n_val == 0:
@@ -109,6 +119,12 @@ def compute_double_verified_unsup_loss(
         val_g = float(loss_global.detach().item())
         return loss_global, {"loss_u_global": val_g, "loss_u_hard": val_g, "hard_kept_ratio": 0.0}
 
+    total_px = pixel_loss.numel()
+    eff_min_kept = max(
+        1,
+        int(round(float(min_kept) * (float(total_px) / float(max(1, ref_pixels))))),
+    )
+
     with torch.no_grad():
         det_loss = pixel_loss.detach().float()
         cand_mask = (
@@ -119,28 +135,36 @@ def compute_double_verified_unsup_loss(
         )
         n_cand = int(cand_mask.sum().item())
 
-    if n_cand < 64:
+    if n_cand == 0:
+        zero_hard = pixel_loss.float().sum() * 0.0
+        loss_combined = (1.0 - eff_blend) * loss_global + eff_blend * zero_hard
         val_g = float(loss_global.detach().item())
-        return loss_global, {"loss_u_global": val_g, "loss_u_hard": val_g, "hard_kept_ratio": 0.0}
-
-    total_px = pixel_loss.numel()
-    eff_min_kept = max(64, int(round(float(min_kept) * (float(total_px) / float(max(1, ref_pixels))))))
-
-    with torch.no_grad():
-        cand_scores = weighted_map.detach()[cand_mask]
-        k_keep = min(n_cand, eff_min_kept)
-        kth_val = float(torch.topk(cand_scores, k=k_keep, largest=True).values[-1].item())
-        score_floor = min(float(hard_thresh_ce), kth_val)
-        sel_in_cand = cand_scores.ge(score_floor)
-        if int(sel_in_cand.sum().item()) == 0:
-            sel_in_cand = torch.ones_like(cand_scores, dtype=torch.bool)
+        return loss_combined, {"loss_u_global": val_g, "loss_u_hard": 0.0, "hard_kept_ratio": 0.0}
 
     cand_weighted = weighted_map[cand_mask]
-    loss_hard = cand_weighted[sel_in_cand].mean()
+    with torch.no_grad():
+        cand_det_loss = det_loss[cand_mask]
+        hard_above = cand_det_loss.ge(float(hard_thresh_ce))
+        n_hard = int(hard_above.sum().item())
+        k_keep = min(n_cand, eff_min_kept)
+
+        if n_hard >= k_keep:
+            sel_indices = torch.nonzero(hard_above, as_tuple=False).squeeze(-1)
+        else:
+            idx_seq = torch.arange(n_cand, device=pixel_loss.device, dtype=torch.int64)
+            tie_eps = (
+                ((idx_seq * 2654435761) % n_cand).to(dtype=torch.float32) / float(n_cand)
+            ) * 1.0e-6
+            rank_key = cand_det_loss + 10.0 * hard_above.to(dtype=torch.float32) + tie_eps
+            sel_indices = torch.topk(rank_key, k=k_keep, largest=True).indices
+
+    n_selected = int(sel_indices.numel())
+    hard_denom = float(max(n_selected, eff_min_kept))
+    loss_hard = cand_weighted[sel_indices].sum() / hard_denom
     loss_combined = (1.0 - eff_blend) * loss_global + eff_blend * loss_hard
 
     return loss_combined, {
         "loss_u_global": float(loss_global.detach().item()),
         "loss_u_hard": float(loss_hard.detach().item()),
-        "hard_kept_ratio": float(int(sel_in_cand.sum().item()) / float(n_val)),
+        "hard_kept_ratio": float(n_selected / float(n_val)),
     }

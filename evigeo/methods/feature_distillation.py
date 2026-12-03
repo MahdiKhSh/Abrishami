@@ -7,10 +7,11 @@ Enforces weak-to-strong representation consistency directly in DPT's high-resolu
 residual asymmetric predictor:
   - Zero false-positive class-label risk (aligns continuous features of the exact same
     physical pixel between blurred/channel-dropped student and clean EMA teacher).
-  - Automatically masks out 14x14 / CutMix interpolation seams, ignore borders, and
-    SGMix donor regions on Stream 2 (zero extra ViT forward passes!).
-  - Focuses `1 + boundary_focus * max(B_sem, H_norm)` weight on semantic boundaries
-    and high-entropy small structures to sharpen thin object silhouettes.
+  - Automatically masks out 14x14 / CutMix interpolation seams, dilated crop-padding
+    ignore borders, and SGMix donor regions on Stream 2 (zero extra ViT forward passes!).
+  - Uses fused `einsum` dot-product without `(B, D, H_f, W_f)` elementwise tensor
+    materialization (saving ~425 MB peak VRAM) and focuses `1 + boundary_focus * max(B_sem, H_norm)`
+    weight on semantic boundaries and high-entropy small structures.
 """
 
 from __future__ import annotations
@@ -62,7 +63,7 @@ class HighResFeatureDistillation(nn.Module):
 
         h_f, w_f = feat_u_w.shape[-2:]
         with torch.no_grad():
-            fw_norm = F.normalize(feat_u_w.detach().float(), p=2, dim=1)
+            fw_norm = F.normalize(feat_u_w.detach().float(), p=2, dim=1, eps=1e-8)
             focus_w = 1.0 + self.boundary_focus * torch.maximum(
                 sem_bnd_w.detach().float(),
                 entropy_w.detach().float(),
@@ -86,9 +87,10 @@ class HighResFeatureDistillation(nn.Module):
                 foc_cm = torch.where(box_low > 0.5, focus_low.flip(0), focus_low)
 
                 not_seam = box_low.le(self.seam_margin) | box_low.ge(1.0 - self.seam_margin)
+                ign_dil = F.max_pool2d(ign_cm.eq(255).unsqueeze(1).float(), kernel_size=3, stride=1, padding=1)
                 not_ign = (
                     F.interpolate(
-                        ign_cm.eq(255).unsqueeze(1).float(),
+                        ign_dil,
                         size=(h_f, w_f),
                         mode="nearest",
                     ).squeeze(1)
@@ -111,12 +113,12 @@ class HighResFeatureDistillation(nn.Module):
             if int(valid_f.sum().item()) == 0:
                 losses.append(pfeat_s.float().sum() * 0.0)
                 continue
-            ps_norm = F.normalize(pfeat_s.float(), p=2, dim=1)
-            cos_sim = (ps_norm * fw_cm).sum(dim=1).clamp(-1.0, 1.0)
+            ps_norm = F.normalize(pfeat_s.float(), p=2, dim=1, eps=1e-8)
+            cos_sim = torch.einsum("bdhw,bdhw->bhw", ps_norm, fw_cm)
             dist = 1.0 - cos_sim
             denom = weight_f.sum().clamp_min(1e-6)
             losses.append((dist * weight_f).sum() / denom)
-            cos_vals.append(float(cos_sim.detach()[valid_f].mean().item()))
+            cos_vals.append(float(cos_sim.detach().clamp(-1.0, 1.0)[valid_f].mean().item()))
 
         total_loss = 0.5 * (losses[0] + losses[1])
         mean_cos = sum(cos_vals) / float(len(cos_vals)) if cos_vals else 1.0

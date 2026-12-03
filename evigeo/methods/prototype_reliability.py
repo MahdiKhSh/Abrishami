@@ -14,7 +14,8 @@ weights below 1.0) with a calibration-free, parameter-free Dual-Space Oracle:
      Preserves full baseline weight `1.0` on confident pixels (`conf >= tau_base`) while
      recovering boundary, thin-object (`pole`, `traffic light`, `sign`, `bicycle`), and
      tail-class (`rider`, `fence`, `wall`, `terrain`, `motorcycle`) pixels in
-     `[tau_c, tau_base)` whenever unit-norm prototype geometry confirms the class!
+     `[tau_c, tau_base)` whenever unit-norm prototype geometry confirms the class, PLUS
+     explicit soft supervision on prototype-rescued thin boundaries!
   3. De-Biased Soft-Target Boundary Refinement:
      Blends linear classifier probabilities with frequency-unbiased prototype probabilities
      and temperature sharpening (`T_sharp = 0.5`) selectively on boundary and recovered
@@ -26,7 +27,7 @@ Strictly zero access to unlabeled ground-truth annotations and zero inference ov
 from __future__ import annotations
 
 import math
-from typing import Any, Dict, Tuple
+from typing import Any, Dict, Optional, Tuple
 
 import torch
 import torch.nn as nn
@@ -76,6 +77,9 @@ class DualSpacePrototypeReliability(nn.Module):
         self.use_debiased_soft_targets = bool(cfg_dpr.get("use_debiased_soft_targets", True))
         self.proto_blend_beta = float(cfg_dpr.get("proto_blend_beta", 0.25))
         self.sharpen_temp = float(cfg_dpr.get("sharpen_temp", 0.50))
+        self.proto_top2_min_prob = float(cfg_dpr.get("proto_top2_min_prob", 0.15))
+        self.rescue_min_clf_prob = float(cfg_dpr.get("rescue_min_clf_prob", 0.25))
+        self.rescue_min_fused_prob = float(cfg_dpr.get("rescue_min_fused_prob", 0.55))
 
         self.register_buffer(
             "prototypes",
@@ -100,7 +104,7 @@ class DualSpacePrototypeReliability(nn.Module):
         """Update unit-sphere prototypes from PERMITTED labeled crop features `(B, D, H_f, W_f)`."""
         if not self.enabled:
             return
-        feat_norm = F.normalize(feat_x.detach().float(), p=2, dim=1)
+        feat_norm = F.normalize(feat_x.detach().float(), p=2, dim=1, eps=1e-8)
         h_f, w_f = feat_norm.shape[-2:]
         mask_low = F.interpolate(
             mask_x.unsqueeze(1).float(),
@@ -140,7 +144,10 @@ class DualSpacePrototypeReliability(nn.Module):
             if cnt < self.min_labeled_px:
                 continue
 
-            mean_vec = F.normalize(feat_flat[sel].mean(dim=0), p=2, dim=0)
+            raw_mean = feat_flat[sel].mean(dim=0)
+            if float(raw_mean.norm(p=2).item()) < 1e-8:
+                continue
+            mean_vec = F.normalize(raw_mean, p=2, dim=0, eps=1e-8)
             if not bool(self.proto_initialized[cls_idx].item()):
                 self.prototypes[cls_idx].copy_(mean_vec)
                 self.proto_initialized[cls_idx] = True
@@ -150,6 +157,7 @@ class DualSpacePrototypeReliability(nn.Module):
                     + (1.0 - self.labeled_proto_momentum) * mean_vec,
                     p=2,
                     dim=0,
+                    eps=1e-8,
                 )
                 self.prototypes[cls_idx].copy_(updated)
 
@@ -164,7 +172,7 @@ class DualSpacePrototypeReliability(nn.Module):
         """Conservatively adapt initialized prototypes to high-certainty unlabeled teacher pixels."""
         if not self.enabled:
             return
-        feat_norm = F.normalize(feat_w.detach().float(), p=2, dim=1)
+        feat_norm = F.normalize(feat_w.detach().float(), p=2, dim=1, eps=1e-8)
         h_f, w_f = feat_norm.shape[-2:]
 
         reliable_px = conf_w.ge(self.teacher_proto_conf_min) & ignore_mask.ne(255)
@@ -179,18 +187,21 @@ class DualSpacePrototypeReliability(nn.Module):
         mask_flat = mask_low.reshape(-1)
 
         for cls_idx in range(self.nclass):
-            # Only adapt classes already anchored by ground-truth labeled supervision
             if not bool(self.proto_initialized[cls_idx].item()):
                 continue
             sel = rel_flat & mask_flat.eq(cls_idx)
             if int(sel.sum().item()) < self.min_teacher_px:
                 continue
-            mean_vec = F.normalize(feat_flat[sel].mean(dim=0), p=2, dim=0)
+            raw_mean = feat_flat[sel].mean(dim=0)
+            if float(raw_mean.norm(p=2).item()) < 1e-8:
+                continue
+            mean_vec = F.normalize(raw_mean, p=2, dim=0, eps=1e-8)
             updated = F.normalize(
                 self.teacher_proto_momentum * self.prototypes[cls_idx]
                 + (1.0 - self.teacher_proto_momentum) * mean_vec,
                 p=2,
                 dim=0,
+                eps=1e-8,
             )
             self.prototypes[cls_idx].copy_(updated)
 
@@ -206,7 +217,7 @@ class DualSpacePrototypeReliability(nn.Module):
         if int(self.proto_initialized.sum().item()) < 2:
             return feat_x.float().sum() * 0.0
 
-        feat_norm = F.normalize(feat_x.float(), p=2, dim=1)
+        feat_norm = F.normalize(feat_x.float(), p=2, dim=1, eps=1e-8)
         h_f, w_f = feat_norm.shape[-2:]
         mask_low = F.interpolate(
             mask_x.unsqueeze(1).float(),
@@ -243,22 +254,22 @@ class DualSpacePrototypeReliability(nn.Module):
         update_stats: bool = True,
     ) -> Dict[str, torch.Tensor]:
         """
-        Compute FP32 teacher confidence, prototype agreement, morphological boundary map,
-        and compact BF16 de-biased target distribution `q_w`.
+        Compute FP32 teacher confidence, prototype agreement (evaluated consistently wrt
+        `mask_w` after boundary de-biasing), boundary rescue flags, and compact BF16 `q_w`.
         """
         out_h, out_w = pred_u_w.shape[-2:]
         prob_w = F.softmax(pred_u_w.detach().float(), dim=1)
-        conf_w, mask_w = prob_w.max(dim=1)
+        conf_raw_w, mask_raw_w = prob_w.max(dim=1)
         entropy_w = (
             -(prob_w * torch.log(prob_w.clamp_min(1e-8))).sum(dim=1) / math.log(float(self.nclass))
         ).clamp(0.0, 1.0)
-        sem_bnd_w = compute_morphological_boundary(mask_w)
+        sem_bnd_w = compute_morphological_boundary(mask_raw_w)
 
         if update_stats and self.enabled:
             valid = ignore_mask.ne(255)
             if int(valid.sum().item()) > 0:
-                valid_mask_w = mask_w[valid]
-                valid_conf_w = conf_w[valid]
+                valid_mask_w = mask_raw_w[valid]
+                valid_conf_w = conf_raw_w[valid]
                 for cls_idx in range(self.nclass):
                     cls_sel = valid_mask_w.eq(cls_idx)
                     if int(cls_sel.sum().item()) > 16:
@@ -267,11 +278,11 @@ class DualSpacePrototypeReliability(nn.Module):
                             self.ema_class_momentum * self.ema_class_conf[cls_idx]
                             + (1.0 - self.ema_class_momentum) * cls_mean
                         )
-            self.update_prototypes_from_teacher(feat_u_w, mask_w, conf_w, ignore_mask)
+            self.update_prototypes_from_teacher(feat_u_w, mask_raw_w, conf_raw_w, ignore_mask)
 
         n_init = int(self.proto_initialized.sum().item())
         if self.enabled and n_init >= 2:
-            feat_norm = F.normalize(feat_u_w.detach().float(), p=2, dim=1)
+            feat_norm = F.normalize(feat_u_w.detach().float(), p=2, dim=1, eps=1e-8)
             proto_logits_low = torch.einsum("bdhw,kd->bkhw", feat_norm, self.prototypes) / max(
                 1e-4, self.proto_temp
             )
@@ -285,42 +296,80 @@ class DualSpacePrototypeReliability(nn.Module):
             )
             prob_proto_w = F.softmax(proto_logits, dim=1)
             proto_mask_w = prob_proto_w.argmax(dim=1)
-
-            # For classes not yet initialized in early iterations, do not falsely penalize agreement
-            cls_is_init = self.proto_initialized[mask_w]
-            proto_agree_w = torch.where(cls_is_init, proto_mask_w.eq(mask_w), conf_w.ge(self.tau_base))
-            proto_target_prob_w = prob_proto_w.gather(1, mask_w.unsqueeze(1)).squeeze(1)
-            top2_vals = prob_proto_w.topk(min(2, self.nclass), dim=1).values[:, -1]
-            proto_top2_w = cls_is_init & proto_target_prob_w.ge(top2_vals - 1e-6)
+            raw_cls_init = self.proto_initialized[mask_raw_w]
 
             if self.use_debiased_soft_targets:
-                ramp = min(1.0, float(epoch + 1) / float(max(1, self.warmup_epochs + 1)))
+                ramp = (
+                    min(1.0, float(epoch + 1) / float(self.warmup_epochs + 1))
+                    if self.warmup_epochs > 0 and epoch < self.warmup_epochs
+                    else 1.0
+                )
                 eff_beta = self.proto_blend_beta * ramp
-                # Blend only where predicted class prototype is initialized
-                blend_gate = cls_is_init.unsqueeze(1).float() * eff_beta
-                q_mix = (1.0 - blend_gate) * prob_w + blend_gate * prob_proto_w
-                q_sharp = q_mix.clamp_min(1e-8).pow(1.0 / max(0.1, self.sharpen_temp))
+                blend_gate = raw_cls_init.unsqueeze(1).float() * eff_beta
+                p_fused = (1.0 - blend_gate) * prob_w + blend_gate * prob_proto_w
+                q_sharp = p_fused.clamp_min(1e-8).pow(1.0 / max(0.1, self.sharpen_temp))
                 q_norm = q_sharp / q_sharp.sum(dim=1, keepdim=True).clamp_min(1e-8)
-                # Refine argmax on boundary/sub-threshold pixels to prevent majority-class pole/edge erosion
-                refine_zone = sem_bnd_w | conf_w.lt(self.tau_base)
-                mask_refined_w = torch.where(refine_zone, q_norm.argmax(dim=1), mask_w)
+
+                refine_zone = sem_bnd_w | conf_raw_w.lt(self.tau_base)
+                cand_mask_w = torch.where(refine_zone, p_fused.argmax(dim=1), mask_raw_w)
+
+                # Accept class-flip (`cand_mask_w != mask_raw_w`) ONLY when unit-prototype agrees,
+                # classifier already assigned meaningful support (`>= rescue_min_clf_prob`),
+                # and unsharpened fused probability is decisive (`>= rescue_min_fused_prob`).
+                clf_prob_cand = prob_w.gather(1, cand_mask_w.unsqueeze(1)).squeeze(1)
+                fused_prob_cand = p_fused.gather(1, cand_mask_w.unsqueeze(1)).squeeze(1)
+                bnd_rescue_w = (
+                    cand_mask_w.ne(mask_raw_w)
+                    & proto_mask_w.eq(cand_mask_w)
+                    & clf_prob_cand.ge(self.rescue_min_clf_prob)
+                    & fused_prob_cand.ge(self.rescue_min_fused_prob)
+                )
+                mask_refined_w = torch.where(
+                    cand_mask_w.eq(mask_raw_w) | bnd_rescue_w,
+                    cand_mask_w,
+                    mask_raw_w,
+                )
+                conf_eff_w = torch.where(bnd_rescue_w, fused_prob_cand, conf_raw_w)
                 q_w_bf16 = q_norm.to(dtype=torch.bfloat16)
             else:
-                mask_refined_w = mask_w
+                mask_refined_w = mask_raw_w
+                bnd_rescue_w = torch.zeros_like(sem_bnd_w, dtype=torch.bool)
+                conf_eff_w = conf_raw_w
                 q_w_bf16 = prob_w.to(dtype=torch.bfloat16)
+
+            # Evaluate prototype agreement and support consistently wrt `mask_refined_w`
+            ref_cls_init = self.proto_initialized[mask_refined_w]
+            proto_agree_w = torch.where(
+                ref_cls_init,
+                proto_mask_w.eq(mask_refined_w),
+                conf_raw_w.ge(self.tau_base),
+            )
+            consensus_agree_w = mask_refined_w.eq(mask_raw_w) & proto_agree_w
+            proto_target_prob_w = prob_proto_w.gather(1, mask_refined_w.unsqueeze(1)).squeeze(1)
+            top2_vals = prob_proto_w.topk(min(2, self.nclass), dim=1).values[:, -1]
+            proto_top2_w = (
+                ref_cls_init
+                & proto_target_prob_w.ge(top2_vals - 1e-6)
+                & proto_target_prob_w.ge(self.proto_top2_min_prob)
+            )
         else:
-            proto_agree_w = conf_w.ge(self.tau_base)
-            proto_target_prob_w = conf_w.clone()
+            proto_agree_w = conf_raw_w.ge(self.tau_base)
+            consensus_agree_w = proto_agree_w.clone()
+            proto_target_prob_w = conf_raw_w.clone()
             proto_top2_w = proto_agree_w.clone()
-            mask_refined_w = mask_w
+            bnd_rescue_w = torch.zeros_like(sem_bnd_w, dtype=torch.bool)
+            mask_refined_w = mask_raw_w
+            conf_eff_w = conf_raw_w
             q_w_bf16 = prob_w.to(dtype=torch.bfloat16)
 
         return {
-            "conf_w": conf_w,
+            "conf_w": conf_eff_w,
             "mask_w": mask_refined_w,
             "entropy_w": entropy_w,
             "sem_bnd_w": sem_bnd_w.float(),
             "proto_agree_w": proto_agree_w,
+            "consensus_agree_w": consensus_agree_w,
+            "bnd_rescue_w": bnd_rescue_w,
             "proto_top2_w": proto_top2_w,
             "proto_target_prob_w": proto_target_prob_w,
             "q_w_bf16": q_w_bf16,
@@ -340,15 +389,23 @@ class DualSpacePrototypeReliability(nn.Module):
         q_cm_bf16: torch.Tensor,
         ign_cm: torch.Tensor,
         gt_paste_mask: torch.Tensor,
+        consensus_agree_cm: Optional[torch.Tensor] = None,
+        bnd_rescue_cm: Optional[torch.Tensor] = None,
     ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor, Dict[str, float]]:
         """
         Compute per-pixel reliability weights `w` (guaranteed zero suppression of confident
         pixels in early/mid training!), per-pixel hybrid soft/hard CE loss `pixel_loss`,
         and `double_verified` mask for safe hard-pixel mining.
         """
-        valid = ign_cm.ne(255)
+        valid = ign_cm.ne(255) & mask_cm.ge(0) & mask_cm.lt(self.nclass)
+        safe_mask_cm = torch.where(valid, mask_cm, torch.zeros_like(mask_cm))
         logits_fp32 = pred_u_s.float()
-        hard_ce = F.cross_entropy(logits_fp32, mask_cm, reduction="none")
+        hard_ce = F.cross_entropy(logits_fp32, safe_mask_cm, reduction="none")
+
+        if consensus_agree_cm is None:
+            consensus_agree_cm = proto_agree_cm
+        if bnd_rescue_cm is None:
+            bnd_rescue_cm = torch.zeros_like(valid)
 
         if not self.enabled:
             w_base = torch.where(gt_paste_mask, torch.ones_like(conf_cm), conf_cm.ge(self.tau_base).float()) * valid.float()
@@ -363,7 +420,7 @@ class DualSpacePrototypeReliability(nn.Module):
 
         with torch.no_grad():
             cls_taus = self.get_class_recovery_thresholds()  # (K,)
-            tau_map = cls_taus[mask_cm]
+            tau_map = cls_taus[safe_mask_cm]
 
             # Tier 1: High-confidence baseline regime (weight = 1.0; gently tempered only on late severe contradiction)
             strict_mask = conf_cm.ge(self.tau_base) & valid
@@ -380,16 +437,23 @@ class DualSpacePrototypeReliability(nn.Module):
                     w_strict,
                 )
 
-            # Tier 2: Prototype-verified boundary/small-object/tail recovery in [tau_k, tau_base)
+            # Tier 2: Prototype-verified boundary/small-object/tail recovery + rescued thin boundaries
             proto_verified = proto_agree_cm | (proto_top2_cm & sem_bnd_cm.gt(0.5))
-            recover_mask = (
+            std_recover = (
                 valid
                 & conf_cm.ge(tau_map)
                 & conf_cm.lt(self.tau_base)
                 & proto_verified
             )
+            rescue_recover = valid & bnd_rescue_cm & (~strict_mask)
+            recover_mask = std_recover | rescue_recover
+
             rel_pos = ((conf_cm - tau_map) / (self.tau_base - tau_map + 1e-6)).clamp(0.0, 1.0)
-            w_rec_raw = self.min_recover_weight + (1.0 - self.min_recover_weight) * rel_pos
+            w_rec_raw = torch.where(
+                std_recover,
+                self.min_recover_weight + (1.0 - self.min_recover_weight) * rel_pos,
+                torch.full_like(conf_cm, self.min_recover_weight),
+            )
 
             ramp = (
                 min(1.0, float(epoch + 1) / float(self.warmup_epochs + 1))
@@ -402,12 +466,13 @@ class DualSpacePrototypeReliability(nn.Module):
             # Exact ground-truth SGMix pixels always receive weight 1.0
             w_total = torch.where(gt_paste_mask & valid, torch.ones_like(w_total), w_total) * valid.float()
 
+            # Restrict hard-mining double_verified pool to true classifier+prototype consensus or SGMix GT
             double_verified = (
                 gt_paste_mask
-                | ((strict_mask | recover_mask) & proto_agree_cm)
+                | ((strict_mask | std_recover) & consensus_agree_cm)
             ) & valid
 
-            # Selective soft distillation on uncertain/boundary non-GT pixels
+            # Selective soft distillation on uncertain/boundary/rescued non-GT pixels
             soft_zone = (
                 self.use_debiased_soft_targets
                 and int(self.proto_initialized.sum().item()) >= 2
@@ -417,7 +482,7 @@ class DualSpacePrototypeReliability(nn.Module):
                     valid
                     & (~gt_paste_mask)
                     & w_total.gt(0.0)
-                    & (conf_cm.lt(self.tau_base) | sem_bnd_cm.gt(0.5))
+                    & (conf_cm.lt(self.tau_base) | sem_bnd_cm.gt(0.5) | rescue_recover)
                 )
             else:
                 soft_mask = torch.zeros_like(valid)

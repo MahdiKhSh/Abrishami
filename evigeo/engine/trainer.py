@@ -550,6 +550,8 @@ class SemiSegResearchTrainer:
                         ent_w = v2_sig["entropy_w"]
                         sbnd_w = v2_sig["sem_bnd_w"]
                         pagree_w = v2_sig["proto_agree_w"]
+                        cagree_w = v2_sig["consensus_agree_w"]
+                        brescue_w = v2_sig["bnd_rescue_w"]
                         ptop2_w = v2_sig["proto_top2_w"]
                         ptprob_w = v2_sig["proto_target_prob_w"]
                         q_w_bf16 = v2_sig["q_w_bf16"]
@@ -561,6 +563,8 @@ class SemiSegResearchTrainer:
                         conf_cm1 = _cutmix_2d(conf_w, cutmix_box1)
                         sbnd_cm1 = _cutmix_2d(sbnd_w, cutmix_box1)
                         pagree_cm1 = _cutmix_2d(pagree_w, cutmix_box1)
+                        cagree_cm1 = _cutmix_2d(cagree_w, cutmix_box1)
+                        brescue_cm1 = _cutmix_2d(brescue_w, cutmix_box1)
                         ptop2_cm1 = _cutmix_2d(ptop2_w, cutmix_box1)
                         ptprob_cm1 = _cutmix_2d(ptprob_w, cutmix_box1)
                         ign_cm1 = _cutmix_2d(ignore_mask, cutmix_box1)
@@ -570,6 +574,8 @@ class SemiSegResearchTrainer:
                         conf_cm2 = _cutmix_2d(conf_w, cutmix_box2)
                         sbnd_cm2 = _cutmix_2d(sbnd_w, cutmix_box2)
                         pagree_cm2 = _cutmix_2d(pagree_w, cutmix_box2)
+                        cagree_cm2 = _cutmix_2d(cagree_w, cutmix_box2)
+                        brescue_cm2 = _cutmix_2d(brescue_w, cutmix_box2)
                         ptop2_cm2 = _cutmix_2d(ptop2_w, cutmix_box2)
                         ptprob_cm2 = _cutmix_2d(ptprob_w, cutmix_box2)
                         ign_cm2 = _cutmix_2d(ignore_mask, cutmix_box2)
@@ -638,6 +644,8 @@ class SemiSegResearchTrainer:
                             q_cm_bf16=q_cm1_bf16,
                             ign_cm=ign_cm1,
                             gt_paste_mask=gt_paste_mask1,
+                            consensus_agree_cm=cagree_cm1,
+                            bnd_rescue_cm=brescue_cm1,
                         )
                         w2, pix_loss2, dv2, s2_stats = self.dpr_mod.compute_stream_weights_and_pixel_loss(
                             epoch=epoch,
@@ -651,6 +659,8 @@ class SemiSegResearchTrainer:
                             q_cm_bf16=q_cm2_bf16,
                             ign_cm=ign_cm2,
                             gt_paste_mask=gt_paste_mask2,
+                            consensus_agree_cm=cagree_cm2,
+                            bnd_rescue_cm=brescue_cm2,
                         )
 
                         loss_u_s1, _ = compute_double_verified_unsup_loss(

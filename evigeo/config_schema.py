@@ -162,6 +162,9 @@ DEFAULT_CONFIG: Dict[str, Any] = {
             "use_debiased_soft_targets": True,
             "proto_blend_beta": 0.25,
             "sharpen_temp": 0.50,
+            "proto_top2_min_prob": 0.15,
+            "rescue_min_clf_prob": 0.25,
+            "rescue_min_fused_prob": 0.55,
         },
         "sgmix": {
             "enabled": False,
