@@ -116,6 +116,7 @@ class CheckpointManager:
         is_best_student: bool,
         is_best_ema: bool,
         is_final: bool = False,
+        is_milestone: bool = False,
         research_state: Optional[Dict[str, Any]] = None,
         extra_metrics: Optional[Dict[str, Any]] = None,
     ) -> None:
@@ -168,6 +169,65 @@ class CheckpointManager:
             atomic_torch_save(payload, self.best_ema_path)
         if is_final:
             atomic_torch_save(payload, self.final_path)
+        if is_milestone:
+            milestone_path = os.path.join(self.save_dir, f"epoch_{int(epoch):03d}.pth")
+            atomic_torch_save(payload, milestone_path)
+
+    def load_external_seed_checkpoint(
+        self,
+        *,
+        seed_ckpt_path: str,
+        model: nn.Module,
+        model_ema: nn.Module,
+        optimizer: torch.optim.Optimizer,
+        grad_scaler: Optional[torch.amp.GradScaler],
+        restore_rng: bool = True,
+    ) -> Dict[str, Any]:
+        """
+        Seed a fresh isolated continuation directory from an external checkpoint (e.g., Epoch-51
+        `best_student.pth` of P06) without touching or mutating the source experiment folder.
+        Strictly enforces split SHA-256 identity while permitting intentional config changes
+        (such as toggling `research.stabilization.enabled`).
+        """
+        abs_seed = os.path.abspath(seed_ckpt_path)
+        if not os.path.isfile(abs_seed):
+            raise FileNotFoundError(
+                f"External continuation checkpoint not found at: {abs_seed}"
+            )
+
+        ckpt = torch.load(abs_seed, map_location="cpu", weights_only=False)
+        if not isinstance(ckpt, dict) or "model" not in ckpt or "model_ema" not in ckpt or "optimizer" not in ckpt:
+            raise RuntimeError(
+                f"External seed checkpoint {abs_seed} does not contain full training state "
+                f"(expected 'model', 'model_ema', and 'optimizer' keys)."
+            )
+
+        prov = ckpt.get("provenance", {})
+        if prov:
+            for key_name, expected_val in (
+                ("labeled_split_sha256", self.labeled_split_sha256),
+                ("unlabeled_split_sha256", self.unlabeled_split_sha256),
+            ):
+                saved_val = prov.get(key_name)
+                if saved_val and expected_val != "MISSING" and saved_val != expected_val:
+                    raise RuntimeError(
+                        f"Data split mismatch on external continuation ({key_name}: saved={saved_val[:12]} "
+                        f"!= current={expected_val[:12]}). Refusing to contaminate continuation!"
+                    )
+
+        unwrap_model(model).load_state_dict(clean_state_dict_keys(ckpt["model"]), strict=True)
+        unwrap_model(model_ema).load_state_dict(
+            clean_state_dict_keys(ckpt["model_ema"]), strict=True
+        )
+        optimizer.load_state_dict(ckpt["optimizer"])
+        if grad_scaler is not None and ckpt.get("grad_scaler") is not None:
+            grad_scaler.load_state_dict(ckpt["grad_scaler"])
+        if restore_rng and ckpt.get("rng_states") is not None:
+            restore_rng_states(ckpt["rng_states"])
+
+        ckpt["_loaded_from"] = abs_seed
+        ckpt["_is_external_seed"] = True
+        return ckpt
 
     def try_resume(
         self,

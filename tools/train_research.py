@@ -26,6 +26,12 @@ def main() -> None:
     parser.add_argument("--max-opt-steps", type=int, default=None, help="Optional optimizer steps cap per epoch")
     parser.add_argument("--skip-val", action="store_true", help="Skip validation during quick iteration smoke tests")
     parser.add_argument("--allow-config-override", action="store_true", help="Permit resuming with modified config")
+    parser.add_argument(
+        "--resume-from",
+        type=str,
+        default=None,
+        help="Optional external checkpoint (.pth) to seed an isolated continuation experiment cleanly",
+    )
     parser.add_argument("--opts", nargs="*", default=None, help="Dot-path key=val config overrides")
     args = parser.parse_args()
 
@@ -36,6 +42,7 @@ def main() -> None:
         max_opt_steps_per_epoch=args.max_opt_steps,
         allow_config_override=args.allow_config_override,
         skip_val=args.skip_val,
+        resume_from_checkpoint=args.resume_from,
     )
     summary = trainer.train()
     print("Training run completed. Final summary:")

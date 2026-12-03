@@ -33,6 +33,8 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
+from evigeo.engine.stabilizer import safe_l2_normalize
+
 
 def compute_morphological_boundary(mask: torch.Tensor) -> torch.Tensor:
     """Identify 3x3 semantic label transitions on a 2D integer pseudo-mask `(B, H, W)`."""
@@ -48,11 +50,23 @@ class DualSpacePrototypeReliability(nn.Module):
     and computes dual-space verified pixel weights + selective soft boundary distillation.
     """
 
-    def __init__(self, nclass: int, feat_dim: int, cfg_dpr: Dict[str, Any]) -> None:
+    def __init__(
+        self,
+        nclass: int,
+        feat_dim: int,
+        cfg_dpr: Dict[str, Any],
+        cfg_stab: Optional[Dict[str, Any]] = None,
+    ) -> None:
         super().__init__()
         self.nclass = int(nclass)
         self.feat_dim = int(feat_dim)
         self.enabled = bool(cfg_dpr.get("enabled", False))
+
+        stab = cfg_stab or {}
+        self.stab_enabled = bool(stab.get("enabled", False))
+        self.norm_floor = float(stab.get("norm_floor", 0.35)) if self.stab_enabled else 0.0
+        self.min_proto_valid_px = int(stab.get("min_proto_valid_px", 2048)) if self.stab_enabled else 1
+        self.erode_ignore_border = bool(stab.get("erode_proto_ignore_border", True)) if self.stab_enabled else False
 
         self.proto_temp = float(cfg_dpr.get("proto_temp", 0.10))
         self.labeled_proto_momentum = float(cfg_dpr.get("labeled_proto_momentum", 0.98))
@@ -217,7 +231,7 @@ class DualSpacePrototypeReliability(nn.Module):
         if int(self.proto_initialized.sum().item()) < 2:
             return feat_x.float().sum() * 0.0
 
-        feat_norm = F.normalize(feat_x.float(), p=2, dim=1, eps=1e-8)
+        feat_norm = safe_l2_normalize(feat_x, dim=1, norm_floor=self.norm_floor, eps=1.0e-8)
         h_f, w_f = feat_norm.shape[-2:]
         mask_low = F.interpolate(
             mask_x.unsqueeze(1).float(),
@@ -226,15 +240,30 @@ class DualSpacePrototypeReliability(nn.Module):
         ).squeeze(1).long()
 
         valid_low = mask_low.ne(ignore_index) & mask_low.ge(0) & mask_low.lt(self.nclass)
+        if self.erode_ignore_border:
+            ign_border = (
+                F.max_pool2d(
+                    mask_low.eq(ignore_index).unsqueeze(1).float(),
+                    kernel_size=3,
+                    stride=1,
+                    padding=1,
+                ).squeeze(1)
+                > 0.5
+            )
+            valid_low = valid_low & (~ign_border)
         safe_idx = mask_low.clamp(0, self.nclass - 1)
         has_proto = valid_low & self.proto_initialized[safe_idx]
-        if int(has_proto.sum().item()) == 0:
+        n_has_proto = int(has_proto.sum().item())
+        if n_has_proto == 0:
             return feat_x.float().sum() * 0.0
 
         target_low = torch.where(has_proto, mask_low, torch.full_like(mask_low, ignore_index))
         cos_logits = torch.einsum("bdhw,kd->bkhw", feat_norm, self.prototypes.detach()) / max(1e-4, self.proto_temp)
         uninit_view = (~self.proto_initialized).view(1, self.nclass, 1, 1)
         cos_logits = cos_logits.masked_fill(uninit_view, -1.0e4)
+        if self.stab_enabled and self.min_proto_valid_px > 1:
+            ce_sum = F.cross_entropy(cos_logits, target_low, ignore_index=ignore_index, reduction="sum")
+            return ce_sum / float(max(n_has_proto, self.min_proto_valid_px))
         return F.cross_entropy(cos_logits, target_low, ignore_index=ignore_index)
 
     @torch.no_grad()

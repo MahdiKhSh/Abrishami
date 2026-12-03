@@ -21,6 +21,8 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     "description": "",
     "seed": 2026,
     "deterministic_cudnn": False,
+    "resume_from_checkpoint": None,  # Optional external .pth seed checkpoint for isolated continuation runs
+    "save_milestone_epochs": [],     # Optional list of epoch indices (e.g. [50, 51, 52]) to persist as epoch_XX.pth
     # Dataset & splits
     "dataset": "cityscapes",
     "data_root": "${CITYSCAPES_ROOT:-/data/datasets/cityscapes}",
@@ -195,6 +197,47 @@ DEFAULT_CONFIG: Dict[str, Any] = {
             "unsup_max_ce_cap": 3.50,
             "hard_warmup_epochs": 2,
         },
+        # EviGeo-SSL v2.1 Optimization & Feature-Jacobian Stabilization (disabled by default for V2 parity)
+        "stabilization": {
+            "enabled": False,
+            # Layer 1: Smooth L2 norm floor + residual predictor bound + denominator floors
+            "norm_floor": 0.35,
+            "max_predictor_residual_ratio": 0.70,
+            "min_proto_valid_px": 2048,
+            "erode_proto_ignore_border": True,
+            "min_distill_weight_sum": 2048.0,
+            "sgmix_dilate_px": 15,
+            "ignore_dilate_px": 7,
+            "soft_iou_min_union_px": 128.0,
+            "log_damp_global_unsup_ce": True,
+            # Layer 2: Auxiliary feature-bridge gradient safety bound on DPT `path_1`
+            "aux_feat_max_tensor_grad_norm": 0.15,
+            "aux_feat_max_pixel_grad_norm": 0.01,
+            # Layer 3: Parameter-wise AGC + EMA-tracked spike-aware global clipping + non-finite skip
+            "use_agc": True,
+            "agc_clip_backbone": 0.04,
+            "agc_clip_decoder": 0.08,
+            "agc_eps": 1.0e-3,
+            "use_adaptive_global_clip": True,
+            "grad_ema_momentum": 0.98,
+            "grad_ema_init": 9.0,
+            "grad_ema_min": 6.0,
+            "grad_ema_max": 16.0,
+            "spike_clip_mult": 2.0,
+            "global_clip_floor": 16.0,
+            "global_clip_ceiling": 22.0,
+            "skip_nonfinite_steps": True,
+            "extreme_abort_norm": 0.0,
+            # Layer 4: Validation-free spike-shielded & late-horizon scheduled EMA assimilation
+            "use_spike_shielded_ema": True,
+            "ema_spike_thresh_mult": 2.5,
+            "ema_spike_damping": 0.20,
+            "use_late_ema_tightening": True,
+            "late_ema_start_frac": 0.70,
+            "late_ema_decay_cap": 0.9975,
+            # Forensic spike threshold for detailed telemetry
+            "forensic_spike_warn_norm": 25.0,
+        },
     },
 }
 
@@ -347,10 +390,15 @@ def load_experiment_config(
 def compute_config_hash(cfg: Dict[str, Any]) -> str:
     """Compute canonical SHA-256 of semantic configuration (excluding volatile paths)."""
     filtered = deepcopy(cfg)
-    # Exclude pure output directory strings so moving output folders doesn't change scientific identity
+    # Exclude pure output/resume/milestone directives so historical configs preserve exact SHA-256 hashes
     if "logging" in filtered and isinstance(filtered["logging"], dict):
         filtered["logging"].pop("save_path", None)
     filtered.pop("data_root", None)
+    filtered.pop("resume_from_checkpoint", None)
+    filtered.pop("save_milestone_epochs", None)
+    if "research" in filtered and isinstance(filtered["research"], dict):
+        if filtered["research"].get("stabilization") == DEFAULT_CONFIG["research"]["stabilization"]:
+            filtered["research"].pop("stabilization", None)
     canonical = json.dumps(filtered, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 

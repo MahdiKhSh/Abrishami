@@ -15,6 +15,7 @@ from copy import deepcopy
 import math
 import os
 import pprint
+import statistics
 import time
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -29,6 +30,7 @@ from evigeo.checkpoint_manager import CheckpointManager, unwrap_model
 from evigeo.config_schema import compute_config_hash, compute_file_sha256
 from evigeo.data.safe_semi_dataset import SafeSemiDataset
 from evigeo.data.samplers import DDPEquivalentSampler
+from evigeo.engine.stabilizer import BoundedGradHook, OptimizationStabilizer
 from evigeo.eval.evaluator import evaluate_segmentation
 from evigeo.logger_monitor import StructuredExperimentLogger
 from evigeo.losses.metric_aligned_loss import (
@@ -97,12 +99,14 @@ class SemiSegResearchTrainer:
         max_opt_steps_per_epoch: Optional[int] = None,
         allow_config_override: bool = False,
         skip_val: bool = False,
+        resume_from_checkpoint: Optional[str] = None,
     ) -> None:
         self.cfg = cfg
         self.max_epochs_override = max_epochs_override
         self.max_opt_steps_per_epoch = max_opt_steps_per_epoch
         self.allow_config_override = allow_config_override
         self.skip_val = skip_val
+        self.resume_from_checkpoint = resume_from_checkpoint or cfg.get("resume_from_checkpoint")
 
         self.device, self.rank, self.world_size, self.is_ddp = _setup_runtime_device()
         seed_everything(int(cfg["seed"]) + self.rank, bool(cfg.get("deterministic_cudnn", False)))
@@ -269,8 +273,11 @@ class SemiSegResearchTrainer:
 
         self.criterion_u_none = nn.CrossEntropyLoss(reduction="none").to(self.device)
 
-        # Modular EviGeo-SSL v1 & v2 components (pure pass-through when disabled!)
+        # Modular EviGeo-SSL v1, v2 & v2.1 stabilization components (pure pass-through when disabled!)
         res_cfg = cfg["research"]
+        stab_cfg = res_cfg.get("stabilization", {})
+        stab_on = bool(stab_cfg.get("enabled", False))
+
         self.eadr_mod = EADRReliabilityModule(int(cfg["nclass"]), res_cfg["eadr"]).to(self.device)
         self.pgc_mod = PatchGeometricConsistency(int(cfg["nclass"]), res_cfg["pgc"]).to(self.device)
         self.grad_harmonizer = TerminalHeadGradHarmonizer(res_cfg["grad_harmonizer"]).to(self.device)
@@ -280,14 +287,22 @@ class SemiSegResearchTrainer:
             int(cfg["nclass"]),
             raw_model.features_dim,
             res_cfg["dpr"],
+            cfg_stab=stab_cfg,
         ).to(self.device)
         self.sgmix_mod = StructureGroundedMix(int(cfg["nclass"]), res_cfg["sgmix"]).to(self.device)
-        self.feat_distill_mod = HighResFeatureDistillation(res_cfg["hr_feat_distill"]).to(self.device)
+        self.feat_distill_mod = HighResFeatureDistillation(
+            res_cfg["hr_feat_distill"],
+            cfg_stab=stab_cfg,
+        ).to(self.device)
         self.soft_iou_criterion = PresentClassSoftIoULoss(
             nclass=int(cfg["nclass"]),
             ignore_index=int(cfg.get("ignore_index", 255)),
             min_pixels=int(res_cfg["mab_loss"].get("sup_iou_min_pixels", 32)),
+            min_union_pixels=(
+                float(stab_cfg.get("soft_iou_min_union_px", 128.0)) if stab_on else 0.0
+            ),
         ).to(self.device)
+        self.stabilizer = OptimizationStabilizer(stab_cfg).to(self.device)
 
     def _capture_research_state(self) -> Dict[str, Any]:
         return {
@@ -296,6 +311,7 @@ class SemiSegResearchTrainer:
             "grad_harmonizer": self.grad_harmonizer.state_dict(),
             "dpr": self.dpr_mod.state_dict(),
             "sgmix": self.sgmix_mod.state_dict(),
+            "stabilizer": self.stabilizer.state_dict(),
         }
 
     def _restore_research_state(self, state: Dict[str, Any]) -> None:
@@ -311,6 +327,8 @@ class SemiSegResearchTrainer:
             self.dpr_mod.load_state_dict(state["dpr"], strict=False)
         if "sgmix" in state:
             self.sgmix_mod.load_state_dict(state["sgmix"], strict=False)
+        if "stabilizer" in state:
+            self.stabilizer.load_state_dict(state["stabilizer"], strict=False)
 
     def train(self) -> Dict[str, Any]:
         cfg = self.cfg
@@ -326,18 +344,22 @@ class SemiSegResearchTrainer:
             usable_micro_batches = micro_batches_per_epoch
 
         schedule_epochs = int(cfg.get("schedule_epochs") or cfg["epochs"])
-        target_epochs = int(self.max_epochs_override) if self.max_epochs_override is not None else int(cfg.get("stop_at_epoch") or cfg["epochs"])
+        horizon_epochs = int(cfg.get("stop_at_epoch") or cfg["epochs"])
+        target_epochs = int(self.max_epochs_override) if self.max_epochs_override is not None else horizon_epochs
         total_schedule_opt_steps = max(1, opt_steps_per_epoch * schedule_epochs)
+        milestone_epochs = {int(ep) for ep in (cfg.get("save_milestone_epochs") or [])}
 
         raw_net: EviGeoDPT = unwrap_model(self.model)  # type: ignore[assignment]
         self.exp_logger.info("Configuration & Provenance:\n%s", pprint.pformat({
             "experiment_id": cfg["experiment_id"],
             "method_variant": cfg["research"]["method_variant"],
+            "stabilization_enabled": bool(cfg["research"].get("stabilization", {}).get("enabled", False)),
             "backbone": cfg["backbone"],
             "config_sha256": self.cfg_hash,
             "labeled_split_sha256": self.lab_hash,
             "unlabeled_split_sha256": self.unlab_hash,
             "init_backbone_sha256": self.init_bb_hash,
+            "resume_from_checkpoint": self.resume_from_checkpoint,
             "git_commit": self.env_meta.get("git_commit"),
             "device": str(self.device),
             "amp": {"enabled": self.amp_enabled, "dtype": str(self.amp_dtype)},
@@ -346,6 +368,7 @@ class SemiSegResearchTrainer:
             "effective_global_batch": int(cfg["batch_size"]) * grad_accum * self.world_size,
             "opt_steps_per_epoch": opt_steps_per_epoch,
             "schedule_epochs": schedule_epochs,
+            "horizon_epochs": horizon_epochs,
             "target_epochs": target_epochs,
             "total_schedule_opt_steps": total_schedule_opt_steps,
         }))
@@ -376,6 +399,16 @@ class SemiSegResearchTrainer:
             allow_config_override=self.allow_config_override,
             restore_rng=True,
         )
+        if resumed is None and self.resume_from_checkpoint:
+            resumed = self.ckpt_mgr.load_external_seed_checkpoint(
+                seed_ckpt_path=str(self.resume_from_checkpoint),
+                model=self.model,
+                model_ema=self.model_ema,
+                optimizer=self.optimizer,
+                grad_scaler=self.grad_scaler,
+                restore_rng=True,
+            )
+
         if resumed is not None:
             start_epoch = int(resumed["epoch"]) + 1
             global_opt_step = int(resumed.get("global_opt_step", start_epoch * opt_steps_per_epoch))
@@ -390,10 +423,14 @@ class SemiSegResearchTrainer:
             best_ema_tail_miou = ext_m.get("best_ema_tail_miou")
             best_ema_ece = ext_m.get("best_ema_ece")
             self._restore_research_state(resumed.get("research_state", {}))
+            seed_tag = " [EXTERNAL CONTINUATION SEED]" if resumed.get("_is_external_seed") else ""
             self.exp_logger.info(
-                "Resumed safely from %s at epoch %d (best EMA: %.2f%% @ep-%d)",
+                "Resumed safely%s from %s at epoch %d (Student: %.3f%% @ep-%d | Best EMA: %.3f%% @ep-%d)",
+                seed_tag,
                 resumed.get("_loaded_from"),
                 start_epoch - 1,
+                best_student_miou,
+                best_student_epoch,
                 best_ema_miou,
                 best_ema_epoch,
             )
@@ -405,6 +442,11 @@ class SemiSegResearchTrainer:
         dpr_cfg = cfg["research"]["dpr"]
         fd_cfg = cfg["research"]["hr_feat_distill"]
         mab_cfg = cfg["research"]["mab_loss"]
+        stab_cfg = cfg["research"].get("stabilization", {})
+        stab_on = bool(stab_cfg.get("enabled", False))
+        aux_max_tensor_gn = float(stab_cfg.get("aux_feat_max_tensor_grad_norm", 0.15))
+        aux_max_pixel_gn = float(stab_cfg.get("aux_feat_max_pixel_grad_norm", 0.01))
+        log_damp_global_ce = bool(stab_cfg.get("log_damp_global_unsup_ce", True)) if stab_on else False
 
         need_evi_head = is_evigeo and bool(eadr_cfg["enabled"]) and bool(eadr_cfg["use_dirichlet_head"])
         need_feat_pred = is_evigeo_v2 and bool(fd_cfg.get("enabled", False)) and (raw_net.feat_predictor is not None)
@@ -490,6 +532,11 @@ class SemiSegResearchTrainer:
             last_eadr_stats: Dict[str, Any] = {}
             last_v2_stats: Dict[str, Any] = {}
             last_gh_stats: Dict[str, Any] = {}
+            window_branch_gn: Dict[str, float] = {}
+            ep_pre_grad_norms: List[float] = []
+            ep_post_grad_norms: List[float] = []
+            ep_spike_steps = 0
+            ep_skipped_steps = 0
 
             effective_max_opt = (
                 min(opt_steps_per_epoch, int(self.max_opt_steps_per_epoch))
@@ -595,6 +642,13 @@ class SemiSegResearchTrainer:
                         )
 
                     with ddp_no_sync:
+                        pred_bridge_hook = BoundedGradHook(
+                            enabled=stab_on,
+                            max_tensor_grad_norm=aux_max_tensor_gn,
+                            max_pixel_grad_norm=aux_max_pixel_gn,
+                            telemetry_sink=window_branch_gn,
+                            telemetry_key="gn_in_feat_u",
+                        )
                         with torch.amp.autocast(
                             device_type=self.device.type,
                             dtype=self.amp_dtype,
@@ -607,28 +661,77 @@ class SemiSegResearchTrainer:
                                     comp_drop=True,
                                     return_feat=True,
                                     return_pred_feat=True,
+                                    pred_bridge_hook=pred_bridge_hook,
                                 )
+                                if pred_u_cat.requires_grad:
+                                    pred_u_cat.register_hook(
+                                        BoundedGradHook(
+                                            enabled=False,
+                                            telemetry_sink=window_branch_gn,
+                                            telemetry_key="gn_in_unsup_u",
+                                        )
+                                    )
                                 pred_u_s1, pred_u_s2 = pred_u_cat.chunk(2, dim=0)
                                 pfeat_u_s1, pfeat_u_s2 = pfeat_u_cat.chunk(2, dim=0)
                             else:
                                 pred_u_cat = self.model(torch.cat((img_u_s1, img_u_s2), dim=0), comp_drop=True)
+                                if pred_u_cat.requires_grad:
+                                    pred_u_cat.register_hook(
+                                        BoundedGradHook(
+                                            enabled=False,
+                                            telemetry_sink=window_branch_gn,
+                                            telemetry_key="gn_in_unsup_u",
+                                        )
+                                    )
                                 pred_u_s1, pred_u_s2 = pred_u_cat.chunk(2, dim=0)
                                 pfeat_u_s1, pfeat_u_s2 = None, None
 
                         # Update unit-sphere prototypes from permitted labeled features first
                         self.dpr_mod.update_prototypes_from_labeled(feat_x, mask_x, ignore_index=ignore_idx)
 
-                        loss_ohem_x = self.criterion_l(pred_x.float(), mask_x)
-                        loss_iou_x = (
-                            self.soft_iou_criterion(pred_x.float(), mask_x)
-                            if sup_iou_weight > 0.0
-                            else (pred_x.float().sum() * 0.0)
-                        )
-                        loss_proto_x = (
-                            self.dpr_mod.compute_supervised_proto_loss(feat_x, mask_x, ignore_index=ignore_idx)
-                            if sup_proto_weight > 0.0
-                            else (feat_x.float().sum() * 0.0)
-                        )
+                        pred_x_ohem = pred_x.float()
+                        if pred_x_ohem.requires_grad:
+                            pred_x_ohem.register_hook(
+                                BoundedGradHook(
+                                    enabled=False,
+                                    telemetry_sink=window_branch_gn,
+                                    telemetry_key="gn_in_ohem_x",
+                                )
+                            )
+                        loss_ohem_x = self.criterion_l(pred_x_ohem, mask_x)
+
+                        if sup_iou_weight > 0.0:
+                            pred_x_iou = pred_x.float()
+                            if pred_x_iou.requires_grad:
+                                pred_x_iou.register_hook(
+                                    BoundedGradHook(
+                                        enabled=False,
+                                        telemetry_sink=window_branch_gn,
+                                        telemetry_key="gn_in_iou_x",
+                                    )
+                                )
+                            loss_iou_x = self.soft_iou_criterion(pred_x_iou, mask_x)
+                        else:
+                            loss_iou_x = pred_x.float().sum() * 0.0
+
+                        if sup_proto_weight > 0.0:
+                            feat_x_proto = feat_x.view_as(feat_x)
+                            if feat_x_proto.requires_grad:
+                                feat_x_proto.register_hook(
+                                    BoundedGradHook(
+                                        enabled=stab_on,
+                                        max_tensor_grad_norm=aux_max_tensor_gn,
+                                        max_pixel_grad_norm=aux_max_pixel_gn,
+                                        telemetry_sink=window_branch_gn,
+                                        telemetry_key="gn_in_proto_x",
+                                    )
+                                )
+                            loss_proto_x = self.dpr_mod.compute_supervised_proto_loss(
+                                feat_x_proto, mask_x, ignore_index=ignore_idx
+                            )
+                        else:
+                            loss_proto_x = feat_x.float().sum() * 0.0
+
                         loss_x = loss_ohem_x + sup_iou_weight * loss_iou_x + sup_proto_weight * loss_proto_x
                         loss_evi = pred_x.float().sum() * 0.0
 
@@ -673,6 +776,7 @@ class SemiSegResearchTrainer:
                             min_kept=unsup_min_kept,
                             ref_pixels=unsup_ref_px,
                             max_ce_cap=unsup_max_ce,
+                            log_damp_global_ce=log_damp_global_ce,
                         )
                         loss_u_s2, _ = compute_double_verified_unsup_loss(
                             pix_loss2,
@@ -684,6 +788,7 @@ class SemiSegResearchTrainer:
                             min_kept=unsup_min_kept,
                             ref_pixels=unsup_ref_px,
                             max_ce_cap=unsup_max_ce,
+                            log_damp_global_ce=log_damp_global_ce,
                         )
                         loss_u_s = 0.5 * (loss_u_s1 + loss_u_s2)
 
@@ -906,29 +1011,57 @@ class SemiSegResearchTrainer:
                 accum_le_val += float(loss_evi.item()) / float(eff_accum)
                 accum_acc_val += accept_ratio / float(eff_accum)
 
-                # 3. Optimizer, Poly LR, and EMA step at end of accumulation window
+                # 3. Optimizer, Stabilization, Poly LR, and EMA step at end of accumulation window
                 if is_window_end:
-                    grad_norm_val: Optional[float] = None
                     if self.grad_scaler is not None:
                         self.grad_scaler.unscale_(self.optimizer)
 
-                    if grad_clip is not None:
-                        gn = torch.nn.utils.clip_grad_norm_(self.model.parameters(), float(grad_clip))
-                        grad_norm_val = float(gn.item())
-                    else:
-                        # Compute lightweight L2 grad norm for telemetry without modifying gradients
-                        sq_sum = 0.0
-                        for p in raw_net.parameters():
-                            if p.grad is not None:
-                                g_n = float(p.grad.detach().data.norm(2).item())
-                                sq_sum += g_n * g_n
-                        grad_norm_val = math.sqrt(sq_sum)
+                    should_step, grad_tel = self.stabilizer.inspect_and_stabilize_gradients(
+                        raw_net,
+                        legacy_grad_clip=float(grad_clip) if grad_clip is not None else None,
+                    )
+                    gn_pre_val = grad_tel.get("grad_norm_pre")
+                    gn_post_val = grad_tel.get("grad_norm_post")
+                    if gn_pre_val is not None and math.isfinite(gn_pre_val):
+                        ep_pre_grad_norms.append(float(gn_pre_val))
+                    if gn_post_val is not None and math.isfinite(gn_post_val):
+                        ep_post_grad_norms.append(float(gn_post_val))
 
-                    if self.grad_scaler is not None:
-                        self.grad_scaler.step(self.optimizer)
-                        self.grad_scaler.update()
+                    branch_gn_snapshot = {
+                        k: (round(float(v), 5) if math.isfinite(float(v)) else None)
+                        for k, v in window_branch_gn.items()
+                    }
+                    if grad_tel.get("is_spike"):
+                        ep_spike_steps += 1
+                        self.exp_logger.warning(
+                            "[GRADIENT FORENSIC ALERT] Ep %03d Step %04d (gstep %d) | "
+                            "PreNorm: %s -> PostNorm: %s (coef=%s, agc_tensors=%d, skipped=%s) | "
+                            "Modules[bb=%s, dec=%s, clf=%s, aux=%s] | Branches=%s",
+                            epoch,
+                            opt_idx_in_epoch,
+                            global_opt_step,
+                            gn_pre_val,
+                            gn_post_val,
+                            grad_tel.get("clip_coef"),
+                            grad_tel.get("agc_clipped_tensors", 0),
+                            grad_tel.get("step_skipped", False),
+                            grad_tel.get("grad_norm_backbone"),
+                            grad_tel.get("grad_norm_decoder"),
+                            grad_tel.get("grad_norm_classifier"),
+                            grad_tel.get("grad_norm_aux"),
+                            branch_gn_snapshot,
+                        )
+
+                    if should_step:
+                        if self.grad_scaler is not None:
+                            self.grad_scaler.step(self.optimizer)
+                            self.grad_scaler.update()
+                        else:
+                            self.optimizer.step()
                     else:
-                        self.optimizer.step()
+                        ep_skipped_steps += 1
+                        if self.grad_scaler is not None:
+                            self.grad_scaler.update()
                     self.optimizer.zero_grad(set_to_none=True)
 
                     m_loss.update(accum_loss_val)
@@ -946,14 +1079,24 @@ class SemiSegResearchTrainer:
                     self.optimizer.param_groups[0]["lr"] = cur_lr
                     self.optimizer.param_groups[1]["lr"] = cur_lr * float(cfg["lr_multi"])
 
-                    # Exact EMA Teacher update indexed by optimizer step (in FP32)
-                    ema_ratio = min(1.0 - 1.0 / float(global_opt_step + 1), ema_cap)
-                    with torch.no_grad():
-                        for p_s, p_e in zip(raw_net.parameters(), self.model_ema.parameters()):
-                            p_e.copy_(p_e * ema_ratio + p_s.detach() * (1.0 - ema_ratio))
-                        for b_s, b_e in zip(raw_net.buffers(), self.model_ema.buffers()):
-                            b_e.copy_(b_e * ema_ratio + b_s.detach() * (1.0 - ema_ratio))
-                        self.temporal_anchor.update(raw_net)
+                    # Validation-free EMA Teacher update indexed by optimizer step (in FP32)
+                    if should_step:
+                        ema_ratio, ema_assim_scale = self.stabilizer.compute_effective_ema_decay(
+                            global_opt_step=global_opt_step,
+                            epoch=epoch,
+                            target_epochs=horizon_epochs,
+                            base_ema_cap=ema_cap,
+                            pre_clip_grad_norm=gn_pre_val,
+                        )
+                        with torch.no_grad():
+                            for p_s, p_e in zip(raw_net.parameters(), self.model_ema.parameters()):
+                                p_e.copy_(p_e * ema_ratio + p_s.detach() * (1.0 - ema_ratio))
+                            for b_s, b_e in zip(raw_net.buffers(), self.model_ema.buffers()):
+                                b_e.copy_(b_e * ema_ratio + b_s.detach() * (1.0 - ema_ratio))
+                            self.temporal_anchor.update(raw_net)
+                    else:
+                        ema_ratio = 1.0
+                        ema_assim_scale = 0.0
 
                     step_dt = time.time() - step_t0
                     done_steps_this_run = max(1, (epoch - start_epoch) * effective_max_opt + opt_idx_in_epoch + 1)
@@ -980,7 +1123,19 @@ class SemiSegResearchTrainer:
                         "loss_iou": round(m_loss_iou.avg, 5) if is_evigeo_v2 else None,
                         "loss_proto": round(m_loss_proto.avg, 5) if is_evigeo_v2 else None,
                         "loss_feat": round(m_loss_feat.avg, 5) if is_evigeo_v2 else None,
-                        "grad_norm": round(grad_norm_val, 4) if grad_norm_val is not None else None,
+                        "grad_norm": gn_pre_val,
+                        "grad_norm_pre": gn_pre_val,
+                        "grad_norm_post": gn_post_val,
+                        "grad_norm_backbone": grad_tel.get("grad_norm_backbone"),
+                        "grad_norm_decoder": grad_tel.get("grad_norm_decoder"),
+                        "grad_norm_classifier": grad_tel.get("grad_norm_classifier"),
+                        "grad_norm_aux": grad_tel.get("grad_norm_aux"),
+                        "agc_clipped_tensors": grad_tel.get("agc_clipped_tensors", 0),
+                        "clip_coef": grad_tel.get("clip_coef", 1.0),
+                        "step_skipped": grad_tel.get("step_skipped", False),
+                        "ema_ratio": round(ema_ratio, 6),
+                        "ema_assim_scale": round(ema_assim_scale, 4),
+                        "branch_grad_norms": branch_gn_snapshot if is_evigeo_v2 else None,
                         "mask_accept_ratio": round(m_accept.avg, 4),
                         "recovered_pixel_ratio": (
                             last_v2_stats.get("recovered_pixel_ratio")
@@ -1005,9 +1160,25 @@ class SemiSegResearchTrainer:
                     global_opt_step += 1
                     accum_loss_val = accum_lx_val = accum_lu_val = accum_le_val = accum_acc_val = 0.0
                     accum_liou_val = accum_lproto_val = accum_lfeat_val = 0.0
+                    window_branch_gn.clear()
                     step_t0 = time.time()
 
             ep_train_sec = time.time() - ep_t0
+            ep_gn_pre_med = round(statistics.median(ep_pre_grad_norms), 4) if ep_pre_grad_norms else None
+            ep_gn_pre_max = round(max(ep_pre_grad_norms), 4) if ep_pre_grad_norms else None
+            ep_gn_post_med = round(statistics.median(ep_post_grad_norms), 4) if ep_post_grad_norms else None
+            ep_gn_post_max = round(max(ep_post_grad_norms), 4) if ep_post_grad_norms else None
+            self.exp_logger.info(
+                "***** Grad Summary [Ep %03d] ***** >>>> PreClip[med=%s, max=%s] | "
+                "PostClip[med=%s, max=%s] | Spikes=%d | Skipped=%d",
+                epoch,
+                ep_gn_pre_med,
+                ep_gn_pre_max,
+                ep_gn_post_med,
+                ep_gn_post_max,
+                ep_spike_steps,
+                ep_skipped_steps,
+            )
 
             # 4. Validation on all 500 Cityscapes val images (both Student & EMA Teacher)
             val_every = max(1, int(cfg.get("eval", {}).get("eval_every_epochs", 1)))
@@ -1108,6 +1279,12 @@ class SemiSegResearchTrainer:
                 "loss_iou": round(m_loss_iou.avg, 5) if is_evigeo_v2 else 0.0,
                 "loss_proto": round(m_loss_proto.avg, 5) if is_evigeo_v2 else 0.0,
                 "loss_feat": round(m_loss_feat.avg, 5) if is_evigeo_v2 else 0.0,
+                "grad_norm_pre_median": ep_gn_pre_med,
+                "grad_norm_pre_max": ep_gn_pre_max,
+                "grad_norm_post_median": ep_gn_post_med,
+                "grad_norm_post_max": ep_gn_post_max,
+                "spike_steps_count": ep_spike_steps,
+                "skipped_steps_count": ep_skipped_steps,
                 "mask_accept_ratio": round(m_accept.avg, 4),
                 "student_miou": round(s_miou, 3),
                 "ema_miou": round(e_miou, 3),
@@ -1150,6 +1327,7 @@ class SemiSegResearchTrainer:
                     is_best_student=is_best_student,
                     is_best_ema=is_best_ema,
                     is_final=(epoch == target_epochs - 1),
+                    is_milestone=(epoch in milestone_epochs),
                     research_state=self._capture_research_state(),
                     extra_metrics={
                         "cumulative_gpu_hours": round(cum_gpu_hours, 4),

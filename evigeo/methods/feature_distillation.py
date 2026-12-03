@@ -22,17 +22,32 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
+from evigeo.engine.stabilizer import safe_l2_normalize
+
 
 class HighResFeatureDistillation(nn.Module):
     """Computes CutMix-aligned, boundary-focused cosine feature distillation at `path_1` resolution."""
 
-    def __init__(self, cfg_fd: Dict[str, Any]) -> None:
+    def __init__(
+        self,
+        cfg_fd: Dict[str, Any],
+        cfg_stab: Optional[Dict[str, Any]] = None,
+    ) -> None:
         super().__init__()
         self.enabled = bool(cfg_fd.get("enabled", False))
         self.loss_weight = float(cfg_fd.get("loss_weight", 0.15))
         self.boundary_focus = float(cfg_fd.get("boundary_focus", 1.5))
         self.seam_margin = float(cfg_fd.get("seam_margin", 0.02))
         self.warmup_epochs = int(cfg_fd.get("warmup_epochs", 2))
+
+        stab = cfg_stab or {}
+        self.stab_enabled = bool(stab.get("enabled", False))
+        self.norm_floor = float(stab.get("norm_floor", 0.35)) if self.stab_enabled else 0.0
+        self.min_distill_weight_sum = (
+            float(stab.get("min_distill_weight_sum", 2048.0)) if self.stab_enabled else 1.0e-6
+        )
+        self.sgmix_dilate_px = int(stab.get("sgmix_dilate_px", 15)) if self.stab_enabled else 3
+        self.ignore_dilate_px = int(stab.get("ignore_dilate_px", 7)) if self.stab_enabled else 3
 
     def get_effective_weight(self, epoch: int) -> float:
         if not self.enabled or self.loss_weight <= 0.0:
@@ -87,7 +102,13 @@ class HighResFeatureDistillation(nn.Module):
                 foc_cm = torch.where(box_low > 0.5, focus_low.flip(0), focus_low)
 
                 not_seam = box_low.le(self.seam_margin) | box_low.ge(1.0 - self.seam_margin)
-                ign_dil = F.max_pool2d(ign_cm.eq(255).unsqueeze(1).float(), kernel_size=3, stride=1, padding=1)
+                ign_k = max(3, int(self.ignore_dilate_px) | 1)
+                ign_dil = F.max_pool2d(
+                    ign_cm.eq(255).unsqueeze(1).float(),
+                    kernel_size=ign_k,
+                    stride=1,
+                    padding=ign_k // 2,
+                )
                 not_ign = (
                     F.interpolate(
                         ign_dil,
@@ -99,7 +120,13 @@ class HighResFeatureDistillation(nn.Module):
                 valid_f = not_seam & not_ign
 
                 if s_idx == 1 and gt_paste_mask2 is not None and bool(gt_paste_mask2.any().item()):
-                    pasted_dil = F.max_pool2d(gt_paste_mask2.unsqueeze(1).float(), kernel_size=3, stride=1, padding=1)
+                    sgm_k = max(3, int(self.sgmix_dilate_px) | 1)
+                    pasted_dil = F.max_pool2d(
+                        gt_paste_mask2.unsqueeze(1).float(),
+                        kernel_size=sgm_k,
+                        stride=1,
+                        padding=sgm_k // 2,
+                    )
                     not_pasted = (
                         F.interpolate(pasted_dil, size=(h_f, w_f), mode="nearest").squeeze(1) < 0.5
                     )
@@ -113,10 +140,10 @@ class HighResFeatureDistillation(nn.Module):
             if int(valid_f.sum().item()) == 0:
                 losses.append(pfeat_s.float().sum() * 0.0)
                 continue
-            ps_norm = F.normalize(pfeat_s.float(), p=2, dim=1, eps=1e-8)
+            ps_norm = safe_l2_normalize(pfeat_s, dim=1, norm_floor=self.norm_floor, eps=1.0e-8)
             cos_sim = torch.einsum("bdhw,bdhw->bhw", ps_norm, fw_cm)
             dist = 1.0 - cos_sim
-            denom = weight_f.sum().clamp_min(1e-6)
+            denom = weight_f.sum().clamp_min(self.min_distill_weight_sum)
             losses.append((dist * weight_f).sum() / denom)
             cos_vals.append(float(cos_sim.detach().clamp(-1.0, 1.0)[valid_f].mean().item()))
 

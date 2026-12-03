@@ -1,0 +1,56 @@
+_base_: _base_cityscapes_dinov2_base.yaml
+experiment_id: C01_cont_ep51_unchanged_v2_dinov2_base_1_16
+stage: pilot10_continuation
+description: "Controlled Epoch-51 Continuation Control (Unchanged EviGeo-SSL v2, stabilization=OFF) — Reproduces Epoch 53-54 collapse with full per-module & per-branch forensic gradient telemetry"
+seed: 2026
+resume_from_checkpoint: "${P06_SEED_CKPT:-/data/outputs/unimatch_v2/P06_pilot10_evigeo_v2_dinov2_base_1_16/best_student.pth}"
+save_milestone_epochs: [52, 53, 54, 55]
+labeled_id_path: splits/cityscapes_pilot10/1_16/labeled.txt
+unlabeled_id_path: splits/cityscapes_pilot10/1_16/unlabeled.txt
+epochs: 180
+schedule_epochs: 180
+stop_at_epoch: 60
+logging:
+  save_path: "${OUTPUT_ROOT:-/data/outputs/unimatch_v2}/C01_cont_ep51_unchanged_v2_dinov2_base_1_16"
+research:
+  method_variant: evigeo_v2
+  uses_external_pretrained_model: false
+  dpr:
+    enabled: true
+    proto_temp: 0.10
+    sup_proto_weight: 0.10
+    tau_base: 0.95
+    tau_recover_base: 0.80
+    tau_min: 0.68
+    min_recover_weight: 0.55
+    warmup_epochs: 2
+    use_debiased_soft_targets: true
+    proto_blend_beta: 0.25
+    sharpen_temp: 0.50
+  sgmix:
+    enabled: true
+    mix_prob: 0.65
+    max_classes_per_sample: 4
+    min_class_pixels: 64
+    max_paste_fraction: 0.38
+    photometric_match: true
+  hr_feat_distill:
+    enabled: true
+    predictor_hidden_dim: 64
+    loss_weight: 0.15
+    boundary_focus: 1.50
+    warmup_epochs: 2
+  mab_loss:
+    enabled: true
+    sup_soft_iou_weight: 0.25
+    sup_iou_min_pixels: 32
+    unsup_hard_blend: 0.30
+    unsup_hard_thresh_ce: 0.3567
+    unsup_max_ce_cap: 3.50
+    hard_warmup_epochs: 2
+  grad_harmonizer:
+    enabled: true
+    monitor_only: true
+  stabilization:
+    enabled: false  # Control arm: 100% unchanged V2 gradients & EMA, with forensic spike logging active!
+    forensic_spike_warn_norm: 20.0

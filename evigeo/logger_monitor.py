@@ -118,6 +118,14 @@ class StructuredExperimentLogger:
                 "loss_feat",
                 "lr_backbone",
                 "grad_norm",
+                "grad_norm_pre",
+                "grad_norm_post",
+                "grad_norm_backbone",
+                "grad_norm_decoder",
+                "grad_norm_classifier",
+                "grad_norm_aux",
+                "clip_coef",
+                "ema_ratio",
                 "mask_accept_ratio",
                 "recovered_pixel_ratio",
                 "proto_agree_ratio",
@@ -142,9 +150,17 @@ class StructuredExperimentLogger:
             rec_str = f", Rec: {rec_val:.3f}" if rec_val is not None else ""
             sgm_val = record.get("sgmix_paste_ratio")
             sgm_str = f", SGMix: {sgm_val:.3f}" if sgm_val is not None else ""
+            gn_pre = record.get("grad_norm_pre", record.get("grad_norm"))
+            gn_post = record.get("grad_norm_post")
+            if gn_pre is not None and gn_post is not None and abs(float(gn_pre) - float(gn_post)) > 1e-3:
+                gn_str = f", Grad: {gn_pre:.2f}->{gn_post:.2f}"
+            elif gn_pre is not None:
+                gn_str = f", Grad: {gn_pre:.2f}"
+            else:
+                gn_str = ""
             self.info(
                 "Ep [%03d/%03d] Step [%04d/%04d] | LR: %.2e | Loss: %.4f (x: %.4f, u: %.4f) "
-                "| Accept: %.3f%s%s%s%s | VRAM: %.2fGB | %.2fs/it | ETA: %s",
+                "| Accept: %.3f%s%s%s%s%s | VRAM: %.2fGB | %.2fs/it | ETA: %s",
                 record["epoch"],
                 record["total_epochs"] - 1,
                 record["opt_step_in_epoch"],
@@ -158,6 +174,7 @@ class StructuredExperimentLogger:
                 sgm_str,
                 vac_str,
                 cos_str,
+                gn_str,
                 record.get("peak_vram_gb", 0.0),
                 record.get("step_time_sec", 0.0),
                 eta_str,
@@ -181,6 +198,11 @@ class StructuredExperimentLogger:
             "loss_sup",
             "loss_unsup",
             "loss_evi",
+            "grad_norm_pre_median",
+            "grad_norm_pre_max",
+            "grad_norm_post_median",
+            "grad_norm_post_max",
+            "spike_steps_count",
             "mask_accept_ratio",
             "student_miou",
             "ema_miou",
@@ -195,11 +217,20 @@ class StructuredExperimentLogger:
             "cumulative_gpu_hours",
         ]
         write_header = not os.path.isfile(self.epoch_csv_path)
+        active_fields = csv_fields
+        if not write_header:
+            try:
+                with open(self.epoch_csv_path, "r", encoding="utf-8") as rf:
+                    first_line = rf.readline().strip()
+                if first_line:
+                    active_fields = [c.strip() for c in first_line.split(",")]
+            except OSError:
+                active_fields = csv_fields
         with open(self.epoch_csv_path, "a", newline="", encoding="utf-8") as f:
-            writer = csv.DictWriter(f, fieldnames=csv_fields)
+            writer = csv.DictWriter(f, fieldnames=active_fields, extrasaction="ignore")
             if write_header:
                 writer.writeheader()
-            writer.writerow({k: record.get(k, "") for k in csv_fields})
+            writer.writerow({k: record.get(k, "") for k in active_fields})
 
         if self.writer is not None:
             ep = int(record["epoch"])

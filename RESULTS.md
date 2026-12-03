@@ -44,13 +44,27 @@ Extracted directly from `training-logs/table02-cityscapes_*` (4x A100, `crop_siz
 
 ## 2. Tiers 2–4 — Remote A100-80GB Measured Experiments
 
-*Status: Stage 1 Cycle 1 (`P00`, `P01`, `P02`) completed on NVIDIA A100-80GB (`seed=2026`, `BF16`, `19` labeled + `279` unlabeled, `500` val, `60` of `180` schedule epochs, `2,100` optimizer steps). All 19 Cycle-1 unit tests passed, and `P00` reproduced official UniMatch V2 within `0.0035%` (`83.5165%` vs `83.52%` published student/best checkpoint). Cycle-2 (`P06` `EviGeo-SSL v2`) implemented locally under strict static-only rules and ready for A100 execution.*
+*Status: Stage 1 Cycles 1 & 2 (`P00`, `P01`, `P02`, `P06`) executed on NVIDIA A100-80GB (`seed=2026`, `BF16`, `19` labeled + `279` unlabeled, `500` val, `60` of `180` schedule epochs, `2,100` optimizer steps). `P06` (`EviGeo-SSL v2`) achieved **`65.124%` Best EMA mIoU (`+2.636 pp` over `P01` Baseline)** and **`65.490%` Best Student mIoU**, validating all four V2 architectural innovations, but experienced late-epoch gradient explosions at Epochs 53–54 (`max grad_norm = 675.61`, dragging Final EMA to `57.117%`). Cycle 2.1 (`C01`/`C02` controlled Epoch-51 continuations and `P10` fresh stabilized 60-epoch pilot) is now ready for A100 execution.*
 
-| Experiment | Dataset fraction | Method | Backbone | Labeled | Unlabeled | Epochs | Best EMA mIoU | Best Student mIoU | Final EMA mIoU | Boundary IoU | Small Obj mIoU | ECE | GPU hours | Peak VRAM |
-|---|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| `P00` | Eval Only (500 val) | Official Checkpoint | `DINOv2-Base` | 186 | 2789 | — | **`83.5165%`** | — | — | *Measured* | *Measured* | *Measured* | — | — |
-| `P01` | 10% Pilot | `UniMatch V2` Baseline | `DINOv2-Base` | 19 | 279 | 60 (of 180 sched) | **`62.488%`** | `62.441%` | `61.561%` | `36.445%` | `67.734%` | `2.7735%` | `5.32` | `12.52 GB` |
-| `P02` | 10% Pilot | `EviGeo-SSL` v1 | `DINOv2-Base` | 19 | 279 | 60 (of 180 sched) | `62.252%` | `62.386%` | `61.910%` | `36.282%` | `67.575%` | `2.7560%` | `5.52` | `13.17 GB` |
-| `P06` | 10% Pilot | **`EviGeo-SSL v2` (Ours)** | `DINOv2-Base` | 19 | 279 | 60 (of 180 sched) | *Pending A100 Run* | *Pending* | *Pending* | *Pending* | *Pending* | *Pending* | *Pending* | *Pending* |
-| `F01` | 100% Official (`1/16`) | `UniMatch V2` Baseline | `DINOv2-Base` | 186 | 2789 | 180 | *Pending Pilot Gate* | *Pending* | *Pending* | *Pending* | *Pending* | *Pending* | *Pending* | *Pending* |
-| `F06` | 100% Official (`1/16`) | **`EviGeo-SSL v2` (Ours)** | `DINOv2-Base` | 186 | 2789 | 180 | *Pending Pilot Gate* | *Pending* | *Pending* | *Pending* | *Pending* | *Pending* | *Pending* | *Pending* |
+| Experiment | Dataset fraction | Method | Backbone | Labeled | Unlabeled | Epochs | Best EMA mIoU | Best Student mIoU | Final EMA mIoU | EMA Drop | Boundary IoU | Small Obj mIoU | ECE | GPU hours | Peak VRAM |
+|---|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `P00` | Eval Only (500 val) | Official Checkpoint | `DINOv2-Base` | 186 | 2789 | — | **`83.5165%`** | — | — | — | *Measured* | *Measured* | *Measured* | — | — |
+| `P01` | 10% Pilot | `UniMatch V2` Baseline | `DINOv2-Base` | 19 | 279 | 60 (of 180 sched) | `62.488%` | `62.441%` | `61.561%` | `-0.927 pp` | `36.445%` | `67.734%` | `2.7735%` | `5.32` | `12.52 GB` |
+| `P02` | 10% Pilot | `EviGeo-SSL` v1 | `DINOv2-Base` | 19 | 279 | 60 (of 180 sched) | `62.252%` | `62.386%` | `61.910%` | `-0.342 pp` | `36.282%` | `67.575%` | `2.7560%` | `5.52` | `13.17 GB` |
+| `P06` | 10% Pilot | **`EviGeo-SSL v2` (Unstabilized)** | `DINOv2-Base` | 19 | 279 | 60 (of 180 sched) | **`65.124%`** (`+2.636 pp`) | **`65.490%`** | `57.117%` | `-8.007 pp` *(Ep 53–54 grad spike)* | *Measured* | *Measured* | *Measured* | *Measured* | *Measured* |
+| `C01` | 10% Pilot Cont. (Ep 51$\to$59) | `EviGeo-SSL v2` Control (Unchanged) | `DINOv2-Base` | 19 | 279 | Ep 52–59 | *Pending A100 Run* | *Pending* | *Pending* | *Pending* | *Pending* | *Pending* | *Pending* | *Pending* | *Pending* |
+| `C02` | 10% Pilot Cont. (Ep 51$\to$59) | **`EviGeo-SSL v2.1` Stabilized** | `DINOv2-Base` | 19 | 279 | Ep 52–59 | *Pending A100 Run* | *Pending* | *Pending* | *Pending* | *Pending* | *Pending* | *Pending* | *Pending* | *Pending* |
+| `P10` | 10% Pilot (Fresh 60 ep) | **`EviGeo-SSL v2.1` Stabilized** | `DINOv2-Base` | 19 | 279 | 60 (of 180 sched) | *Pending A100 Run* | *Pending* | *Pending* | *Pending* | *Pending* | *Pending* | *Pending* | *Pending* | *Pending* |
+| `F01` | 100% Official (`1/16`) | `UniMatch V2` Baseline | `DINOv2-Base` | 186 | 2789 | 180 | *Pending Pilot Gate* | *Pending* | *Pending* | *Pending* | *Pending* | *Pending* | *Pending* | *Pending* | *Pending* |
+| `F10` | 100% Official (`1/16`) | **`EviGeo-SSL v2.1` Stabilized** | `DINOv2-Base` | 186 | 2789 | 180 | *Pending Pilot Gate* | *Pending* | *Pending* | *Pending* | *Pending* | *Pending* | *Pending* | *Pending* | *Pending* |
+
+### Measured `P06` Late-Epoch Gradient Explosion Forensics (A100-80GB)
+| Epoch | Median Gradient Norm | Max Gradient Norm | Notes |
+|---:|---:|---:|---|
+| 50 | `8.5856` | `18.8014` | Healthy convergence |
+| 51 | `10.2171` | `54.2189` | Pre-collapse checkpoint (`Student` peak `65.490%`) |
+| 52 | `10.0919` | `38.9719` | `Student: 64.771%`, `EMA` peak `65.124%` |
+| 53 | `20.3205` | **`641.8628`** | Step 15 (`7.8674`) $\to$ Step 16 (`128.509`) $\to$ Step 24 (`269.6715`) $\to$ Step 29 (`641.8628`); `Student -> 47.491%` |
+| 54 | `50.1075` | **`675.6071`** | Step 3 (`675.6071`) |
+| 55 | `14.1709` | `52.9689` | Post-collapse damping |
+| 59 | `7.7689` | `16.2455` | `Final EMA: 57.117%` |

@@ -37,12 +37,14 @@ class PresentClassSoftIoULoss(nn.Module):
         ignore_index: int = 255,
         min_pixels: int = 32,
         smooth: float = 1.0,
+        min_union_pixels: float = 0.0,
     ) -> None:
         super().__init__()
         self.nclass = int(nclass)
         self.ignore_index = int(ignore_index)
         self.min_pixels = int(min_pixels)
         self.smooth = float(smooth)
+        self.min_union_pixels = float(min_union_pixels)
 
     def forward(self, pred: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
         pred_fp32 = pred.float()
@@ -72,7 +74,11 @@ class PresentClassSoftIoULoss(nn.Module):
         # Guard `(prob_sum_all - inter_all)` >= 0 against parallel FP32 reduction rounding
         fp_sum_all = (prob_sum_all - inter_all).clamp_min(0.0)
         union_all = fp_sum_all + gt_sum_all
-        iou_present = (inter_all[present] + self.smooth) / (union_all[present] + self.smooth)
+        if self.min_union_pixels > 0.0:
+            denom_present = union_all[present].clamp_min(self.min_union_pixels) + self.smooth
+        else:
+            denom_present = union_all[present] + self.smooth
+        iou_present = (inter_all[present] + self.smooth) / denom_present
         return (1.0 - iou_present).mean()
 
 
@@ -87,6 +93,7 @@ def compute_double_verified_unsup_loss(
     min_kept: int = 200000,
     ref_pixels: int = 2 * 798 * 798,
     max_ce_cap: float = 3.5,
+    log_damp_global_ce: bool = False,
 ) -> Tuple[torch.Tensor, Dict[str, float]]:
     """
     Combine standard global valid-pixel normalization with bounded OHEM-matched hard mining
@@ -111,8 +118,18 @@ def compute_double_verified_unsup_loss(
         zero = pixel_loss.float().sum() * 0.0
         return zero, {"loss_u_global": 0.0, "loss_u_hard": 0.0, "hard_kept_ratio": 0.0}
 
-    weighted_map = pixel_loss.float() * weights.float() * valid_mask.float()
-    loss_global = weighted_map.sum() / float(n_val)
+    pl_fp32 = pixel_loss.float()
+    if log_damp_global_ce:
+        cap = float(max_ce_cap)
+        # C^1 smooth logarithmic damping above `cap`: exact identity for `pl <= cap`,
+        # bounded derivative `1 / (1 + pl - cap)` on sharp late-epoch boundary/paste outliers.
+        pl_global = torch.where(pl_fp32 <= cap, pl_fp32, cap + torch.log1p((pl_fp32 - cap).clamp_min(0.0)))
+    else:
+        pl_global = pl_fp32
+
+    w_valid = weights.float() * valid_mask.float()
+    loss_global = (pl_global * w_valid).sum() / float(n_val)
+    weighted_map = pl_fp32 * w_valid
 
     eff_blend = float(max(0.0, min(1.0, hard_blend)))
     if eff_blend <= 0.0:

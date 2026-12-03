@@ -1,0 +1,80 @@
+_base_: _base_cityscapes_dinov2_base.yaml
+experiment_id: P10_pilot10_evigeo_v2_1_stabilized_dinov2_base_1_16
+stage: pilot10
+description: "Stage 1 Matched 10% Pilot (19 labeled + 279 unlabeled, 60 epochs, Seed=2026) — Stabilized EviGeo-SSL v2.1 (DPR + SGMix + HR-FeatDistill + MAB-Loss + Defense-in-Depth Stabilization)"
+seed: 2026
+save_milestone_epochs: [50, 51, 52, 53, 54, 55]
+labeled_id_path: splits/cityscapes_pilot10/1_16/labeled.txt
+unlabeled_id_path: splits/cityscapes_pilot10/1_16/unlabeled.txt
+epochs: 180
+schedule_epochs: 180
+stop_at_epoch: 60  # Matched 60-epoch screening horizon (2,100 optimizer steps); resumable to 180 epochs
+logging:
+  save_path: "${OUTPUT_ROOT:-/data/outputs/unimatch_v2}/P10_pilot10_evigeo_v2_1_stabilized_dinov2_base_1_16"
+research:
+  method_variant: evigeo_v2
+  uses_external_pretrained_model: false
+  dpr:
+    enabled: true
+    proto_temp: 0.10
+    sup_proto_weight: 0.10
+    tau_base: 0.95
+    tau_recover_base: 0.80
+    tau_min: 0.68
+    min_recover_weight: 0.55
+    warmup_epochs: 2
+    use_debiased_soft_targets: true
+    proto_blend_beta: 0.25
+    sharpen_temp: 0.50
+  sgmix:
+    enabled: true
+    mix_prob: 0.65
+    max_classes_per_sample: 4
+    min_class_pixels: 64
+    max_paste_fraction: 0.38
+    photometric_match: true
+  hr_feat_distill:
+    enabled: true
+    predictor_hidden_dim: 64
+    loss_weight: 0.15
+    boundary_focus: 1.50
+    warmup_epochs: 2
+  mab_loss:
+    enabled: true
+    sup_soft_iou_weight: 0.25
+    sup_iou_min_pixels: 32
+    unsup_hard_blend: 0.30
+    unsup_hard_thresh_ce: 0.3567
+    unsup_max_ce_cap: 3.50
+    hard_warmup_epochs: 2
+  grad_harmonizer:
+    enabled: true
+    monitor_only: true
+  stabilization:
+    enabled: true
+    norm_floor: 0.35
+    max_predictor_residual_ratio: 0.70
+    min_proto_valid_px: 2048
+    erode_proto_ignore_border: true
+    min_distill_weight_sum: 2048.0
+    sgmix_dilate_px: 15
+    ignore_dilate_px: 7
+    soft_iou_min_union_px: 128.0
+    log_damp_global_unsup_ce: true
+    aux_feat_max_tensor_grad_norm: 0.15
+    aux_feat_max_pixel_grad_norm: 0.01
+    use_agc: true
+    agc_clip_backbone: 0.04
+    agc_clip_decoder: 0.08
+    use_adaptive_global_clip: true
+    grad_ema_init: 9.0
+    spike_clip_mult: 2.0
+    global_clip_floor: 16.0
+    global_clip_ceiling: 22.0
+    skip_nonfinite_steps: true
+    use_spike_shielded_ema: true
+    ema_spike_thresh_mult: 2.5
+    ema_spike_damping: 0.20
+    use_late_ema_tightening: true
+    late_ema_start_frac: 0.70
+    late_ema_decay_cap: 0.9975

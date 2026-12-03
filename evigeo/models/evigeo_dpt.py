@@ -75,8 +75,14 @@ class AsymmetricFeaturePredictor(nn.Module):
     unused during `eval()` -> ZERO inference parameter or latency overhead.
     """
 
-    def __init__(self, in_features: int = 128, hidden_dim: int = 64) -> None:
+    def __init__(
+        self,
+        in_features: int = 128,
+        hidden_dim: int = 64,
+        max_residual_ratio: Optional[float] = None,
+    ) -> None:
         super().__init__()
+        self.max_residual_ratio = float(max_residual_ratio) if max_residual_ratio is not None else None
         self.proj_in = nn.Conv2d(in_features, hidden_dim, kernel_size=1, stride=1, padding=0, bias=True)
         self.act = nn.GELU()
         self.proj_out = nn.Conv2d(hidden_dim, in_features, kernel_size=1, stride=1, padding=0, bias=True)
@@ -84,9 +90,23 @@ class AsymmetricFeaturePredictor(nn.Module):
         if self.proj_out.bias is not None:
             nn.init.zeros_(self.proj_out.bias)
 
-    def forward(self, dec_feat: torch.Tensor) -> torch.Tensor:
-        x = dec_feat.float()
-        return x + self.proj_out(self.act(self.proj_in(x)))
+    def forward(
+        self,
+        dec_feat: torch.Tensor,
+        bridge_hook: Optional[object] = None,
+    ) -> torch.Tensor:
+        x_in = dec_feat.view_as(dec_feat)
+        if bridge_hook is not None and x_in.requires_grad:
+            x_in.register_hook(bridge_hook)  # type: ignore[arg-type]
+        x = x_in.float()
+        delta = self.proj_out(self.act(self.proj_in(x)))
+        if self.max_residual_ratio is not None and self.max_residual_ratio > 0.0:
+            # Bound ||delta||_2 <= rho * ||x||_2 so ||x + delta||_2 >= (1 - rho)||x||_2 (prevents x + delta -> 0)
+            x_norm = torch.linalg.vector_norm(x.detach(), ord=2, dim=1, keepdim=True).clamp_min(1.0e-4)
+            d_norm = torch.linalg.vector_norm(delta, ord=2, dim=1, keepdim=True).clamp_min(1.0e-8)
+            max_d = self.max_residual_ratio * x_norm
+            delta = delta * torch.clamp(max_d / d_norm, max=1.0)
+        return x + delta
 
 
 class EviGeoDPT(nn.Module):
@@ -116,6 +136,7 @@ class EviGeoDPT(nn.Module):
         evi_feat_grad_scale: float = 0.0,
         enable_feat_predictor: bool = False,
         feat_pred_hidden_dim: int = 64,
+        feat_pred_max_residual_ratio: Optional[float] = None,
         freeze_unused_mask_token: bool = True,
     ) -> None:
         super().__init__()
@@ -165,6 +186,7 @@ class EviGeoDPT(nn.Module):
             self.feat_predictor: Optional[AsymmetricFeaturePredictor] = AsymmetricFeaturePredictor(
                 in_features=features,
                 hidden_dim=feat_pred_hidden_dim,
+                max_residual_ratio=feat_pred_max_residual_ratio,
             )
         else:
             self.feat_predictor = None
@@ -246,6 +268,7 @@ class EviGeoDPT(nn.Module):
         return_evi: bool = False,
         return_feat: bool = False,
         return_pred_feat: bool = False,
+        pred_bridge_hook: Optional[object] = None,
     ) -> Union[
         torch.Tensor,
         Tuple[torch.Tensor, Optional[torch.Tensor]],
@@ -274,7 +297,11 @@ class EviGeoDPT(nn.Module):
 
         if return_feat:
             if return_pred_feat:
-                pred_feat = self.feat_predictor(path_1) if self.feat_predictor is not None else None
+                pred_feat = (
+                    self.feat_predictor(path_1, bridge_hook=pred_bridge_hook)
+                    if self.feat_predictor is not None
+                    else None
+                )
                 return logits, path_1, pred_feat
             return logits, path_1
 
@@ -299,6 +326,7 @@ def build_segmentor_from_config(cfg: dict, load_pretrained_backbone: bool = True
     arch_spec = MODEL_CONFIGS[size_key]
     eadr_cfg = cfg["research"]["eadr"]
     fd_cfg = cfg["research"].get("hr_feat_distill", {})
+    stab_cfg = cfg["research"].get("stabilization", {})
     variant = cfg["research"]["method_variant"]
 
     enable_evi = (
@@ -309,6 +337,11 @@ def build_segmentor_from_config(cfg: dict, load_pretrained_backbone: bool = True
     enable_fpred = (
         variant == "evigeo_v2"
         and bool(fd_cfg.get("enabled", False))
+    )
+    max_pred_res = (
+        float(stab_cfg.get("max_predictor_residual_ratio", 0.70))
+        if bool(stab_cfg.get("enabled", False))
+        else None
     )
 
     model = EviGeoDPT(
@@ -325,6 +358,7 @@ def build_segmentor_from_config(cfg: dict, load_pretrained_backbone: bool = True
         evi_feat_grad_scale=float(eadr_cfg.get("evi_feat_grad_scale", 0.0)),
         enable_feat_predictor=enable_fpred,
         feat_pred_hidden_dim=int(fd_cfg.get("predictor_hidden_dim", 64)),
+        feat_pred_max_residual_ratio=max_pred_res,
         freeze_unused_mask_token=bool(cfg.get("freeze_unused_mask_token", True)),
     )
 

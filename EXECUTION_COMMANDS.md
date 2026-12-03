@@ -356,3 +356,34 @@ source "${VENV_DIR}/bin/activate"
 # runs P06 (60/180 epochs, 2,100 steps, seed 2026), and exports P01 vs P02 vs P06 table:
 bash scripts/server/07_run_pilot10_v2.sh
 ```
+
+---
+
+## 19. Cycle-2.1 Gradient Stabilization (`EviGeo-SSL v2.1` — Epoch-51 Continuation `C01`/`C02` & Fresh Pilot `P10`)
+
+Preserves all existing outputs (`P00`, `P01`, `P02`, `P06`) untouched in separate directories and enforces zero validation-driven training decisions.
+
+```bash
+# [LINUX A100 SERVER ONLY — Inside tmux!]
+tmux new -s unimatch_v2_1_stab
+export DATA_BASE="/data"
+export PROJECT_DIR="${DATA_BASE}/projects/UniMatch-V2-Research"
+export VENV_DIR="${DATA_BASE}/venvs/unimatch_v2"
+export CITYSCAPES_ROOT="${DATA_BASE}/datasets/cityscapes"
+export PRETRAINED_DIR="${DATA_BASE}/models/unimatch_v2/pretrained"
+export OUTPUT_ROOT="${DATA_BASE}/outputs/unimatch_v2"
+export CUDA_VISIBLE_DEVICES=0
+
+cd "${PROJECT_DIR}"
+git fetch origin
+git checkout unimatch-v2-evigeo
+git pull --ff-only origin unimatch-v2-evigeo
+chmod +x scripts/server/*.sh
+source "${VENV_DIR}/bin/activate"
+
+# Step 1: Forensic audit of P06 + Controlled Epoch-51 Continuation A/B (C01 Unchanged vs. C02 Stabilized):
+bash scripts/server/09_run_ep51_continuation_ab.sh
+
+# Step 2: Fresh Matched 60-Epoch 10% Pilot with Stabilized EviGeo-SSL v2.1 (P10, Seed=2026):
+bash scripts/server/10_run_pilot10_p10_v2_1.sh
+```

@@ -27,9 +27,9 @@ def load_experiment_summaries(exp_dirs: List[str]) -> List[Dict[str, Any]]:
 def format_markdown_comparison_table(records: List[Dict[str, Any]]) -> str:
     header = (
         "| Experiment | Dataset fraction | Method | Backbone | Labeled | Unlabeled | Epochs | "
-        "Best EMA mIoU | Best Student mIoU | Final EMA mIoU | Boundary IoU | Small Obj mIoU | ECE | "
-        "GPU hours | Peak VRAM |\n"
-        "|---|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|"
+        "Best EMA mIoU | Best Student mIoU | Final EMA mIoU | EMA Drop | Max Grad (Pre->Post) | "
+        "Boundary IoU | Small Obj mIoU | ECE | GPU hours | Peak VRAM |\n"
+        "|---|---|---|---|---:|---:|---:|---:|---:|---:|---:|---|---:|---:|---:|---:|---:|"
     )
     rows = [header]
     for r in records:
@@ -39,20 +39,57 @@ def format_markdown_comparison_table(records: List[Dict[str, Any]]) -> str:
         bnd_str = f"{float(bnd):.3f}%" if bnd is not None else "N/A"
         sobj_str = f"{float(s_obj):.3f}%" if s_obj is not None else "N/A"
         ece_str = f"{float(ece):.4f}%" if ece is not None else "N/A"
+        best_ema_v = float(r.get("best_ema_miou", 0.0))
+        fin_ema_v = float(r.get("ema_miou", 0.0))
+        drop_pp = best_ema_v - fin_ema_v
+
+        # Scan metrics_epoch.jsonl for peak pre/post grad norms across all epochs when available
+        exp_dir = r.get("_exp_dir", "")
+        max_pre, max_post = None, None
+        ep_jsonl = os.path.join(exp_dir, "metrics_epoch.jsonl") if exp_dir else ""
+        if ep_jsonl and os.path.isfile(ep_jsonl):
+            with open(ep_jsonl, "r", encoding="utf-8") as ef:
+                for ln in ef:
+                    if not ln.strip():
+                        continue
+                    er = json.loads(ln)
+                    gp = er.get("grad_norm_pre_max")
+                    gq = er.get("grad_norm_post_max")
+                    if gp is not None:
+                        max_pre = max(float(gp), max_pre if max_pre is not None else 0.0)
+                    if gq is not None:
+                        max_post = max(float(gq), max_post if max_post is not None else 0.0)
+        if max_pre is not None and max_post is not None:
+            grad_str = f"{max_pre:.2f} -> {max_post:.2f}"
+        elif max_pre is not None:
+            grad_str = f"{max_pre:.2f}"
+        else:
+            grad_str = "N/A"
+
+        stab_flag = ""
+        if exp_dir:
+            # Distinguish v2 vs v2.1 clearly in table
+            exp_id_low = str(r.get("experiment_id", "")).lower()
+            if "v2_1" in exp_id_low or "stabilized" in exp_id_low:
+                stab_flag = "+stab"
+
         rows.append(
-            "| {exp} | {frac} | {method} | {bb} | {n_l} | {n_u} | {ep} | "
-            "{best_ema:.3f}% | {best_stu:.3f}% | {fin_ema:.3f}% | {bnd} | {sobj} | {ece} | "
-            "{gpuh:.2f} | {vram:.2f} GB |".format(
+            "| {exp} | {frac} | {method}{stab} | {bb} | {n_l} | {n_u} | {ep} | "
+            "{best_ema:.3f}% | {best_stu:.3f}% | {fin_ema:.3f}% | {drop:+.3f} pp | {grad} | "
+            "{bnd} | {sobj} | {ece} | {gpuh:.2f} | {vram:.2f} GB |".format(
                 exp=r.get("experiment_id", "unknown"),
                 frac=r.get("dataset_fraction", "unknown"),
                 method=r.get("method_variant", "unknown"),
+                stab=stab_flag,
                 bb=r.get("backbone", "unknown"),
                 n_l=r.get("labeled_count", 0),
                 n_u=r.get("unlabeled_count", 0),
                 ep=int(r.get("epoch", 0)) + 1,
-                best_ema=float(r.get("best_ema_miou", 0.0)),
+                best_ema=best_ema_v,
                 best_stu=float(r.get("best_student_miou", 0.0)),
-                fin_ema=float(r.get("ema_miou", 0.0)),
+                fin_ema=fin_ema_v,
+                drop=-drop_pp,
+                grad=grad_str,
                 bnd=bnd_str,
                 sobj=sobj_str,
                 ece=ece_str,
