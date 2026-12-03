@@ -27,14 +27,22 @@ def load_experiment_summaries(exp_dirs: List[str]) -> List[Dict[str, Any]]:
 def format_markdown_comparison_table(records: List[Dict[str, Any]]) -> str:
     header = (
         "| Experiment | Dataset fraction | Method | Backbone | Labeled | Unlabeled | Epochs | "
-        "Best EMA mIoU | Final mIoU | GPU hours | Peak VRAM |\n"
-        "|---|---|---|---|---:|---:|---:|---:|---:|---:|---:|"
+        "Best EMA mIoU | Best Student mIoU | Final EMA mIoU | Boundary IoU | Small Obj mIoU | ECE | "
+        "GPU hours | Peak VRAM |\n"
+        "|---|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|"
     )
     rows = [header]
     for r in records:
+        bnd = r.get("best_ema_boundary_iou", r.get("ema_boundary_iou"))
+        s_obj = r.get("best_ema_small_obj_miou", r.get("ema_small_obj_miou"))
+        ece = r.get("best_ema_ece", r.get("ema_ece"))
+        bnd_str = f"{float(bnd):.3f}%" if bnd is not None else "N/A"
+        sobj_str = f"{float(s_obj):.3f}%" if s_obj is not None else "N/A"
+        ece_str = f"{float(ece):.4f}%" if ece is not None else "N/A"
         rows.append(
             "| {exp} | {frac} | {method} | {bb} | {n_l} | {n_u} | {ep} | "
-            "{best_ema:.2f}% | {fin_ema:.2f}% | {gpuh:.2f} | {vram:.2f} GB |".format(
+            "{best_ema:.3f}% | {best_stu:.3f}% | {fin_ema:.3f}% | {bnd} | {sobj} | {ece} | "
+            "{gpuh:.2f} | {vram:.2f} GB |".format(
                 exp=r.get("experiment_id", "unknown"),
                 frac=r.get("dataset_fraction", "unknown"),
                 method=r.get("method_variant", "unknown"),
@@ -43,7 +51,11 @@ def format_markdown_comparison_table(records: List[Dict[str, Any]]) -> str:
                 n_u=r.get("unlabeled_count", 0),
                 ep=int(r.get("epoch", 0)) + 1,
                 best_ema=float(r.get("best_ema_miou", 0.0)),
+                best_stu=float(r.get("best_student_miou", 0.0)),
                 fin_ema=float(r.get("ema_miou", 0.0)),
+                bnd=bnd_str,
+                sobj=sobj_str,
+                ece=ece_str,
                 gpuh=float(r.get("cumulative_gpu_hours", 0.0)),
                 vram=float(r.get("peak_vram_gb", 0.0)),
             )

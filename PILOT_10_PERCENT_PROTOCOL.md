@@ -36,13 +36,17 @@ Generated via `python tools/generate_pilot_split.py --split 1_16 --fraction 0.10
 3. **`P01` — Matched 10% Baseline (`UniMatch V2` + `DINOv2-Base`)**:
    - Config: `configs/experiments/p01_pilot10_baseline_base_1_16.yaml`
    - Schedule: `schedule_epochs: 180`, paused cleanly at `stop_at_epoch: 60` (`2,100` optimizer steps; ~35–45 minutes training + validation on 1x A100-80GB; seamlessly resumable to `180` epochs if borderline!).
-4. **`P02` — Matched 10% Proposed Method (`EviGeo-SSL` + `DINOv2-Base`)**:
+4. **`P02` — Matched 10% Cycle-1 Method (`EviGeo-SSL` v1 + `DINOv2-Base`, Preserved Historical Run)**:
    - Config: `configs/experiments/p02_pilot10_evigeo_base_1_16.yaml`
-   - Exact same `19` labeled + `279` unlabeled manifests, `seed: 2026`, initial `dinov2_base.pth`, `batch_size: 2, grad_accum_steps: 4`, and `60`-of-`180` epoch budget.
-5. **Optional Targeted Component Screening (`P03–P05`, run ONLY if decomposing gains or diagnosing `P02`)**:
-   - `P03`: Baseline + `EADR` only
-   - `P04`: Baseline + `PGC` only
-   - `P05`: Baseline + `EADR` + `PGC` (without active `DecGradProj`)
+   - Measured A100 Result: `62.252%` Best EMA mIoU vs. `62.488%` `P01` Baseline (`Final EMA: 61.910%` vs `61.561%`), motivating the Cycle-2 structural redesign (`EviGeo-SSL v2`).
+5. **`P06` — Matched 10% Cycle-2 Improved Method (`EviGeo-SSL v2` / `ProtoGeo-SSL` + `DINOv2-Base`)**:
+   - Config: `configs/experiments/p06_pilot10_evigeo_v2_base_1_16.yaml`
+   - Server Runner: `bash scripts/server/07_run_pilot10_v2.sh` (preserves `P01` and `P02` outputs on disk!)
+   - Exact same `19` labeled + `279` unlabeled manifests, `seed: 2026`, initial `dinov2_base.pth`, `batch_size: 2, grad_accum_steps: 4`, `BF16` + `FP32` loss, and `60`-of-`180` epoch (`2,100` optimizer steps) budget.
+6. **Optional Targeted Component Screening (`P03–P05` for v1; `P07–P09` for v2)**:
+   - `P07`: Baseline + `DPR` + `MAB-Loss`
+   - `P08`: `EviGeo-SSL v2` without `SGMix`
+   - `P09`: `EviGeo-SSL v2` without `HR-FeatDistill`
 
 ---
 

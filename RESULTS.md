@@ -42,14 +42,15 @@ Extracted directly from `training-logs/table02-cityscapes_*` (4x A100, `crop_siz
 
 ---
 
-## 2. Tiers 2–4 — Remote A100-80GB Measured Experiments (Populated via `tools/export_results.py`)
+## 2. Tiers 2–4 — Remote A100-80GB Measured Experiments
 
-*Status: Codebase, configs, tests, and execution scripts completed locally under static-only hardware rules. Awaiting execution on the remote Ubuntu 22.04 + NVIDIA A100-80GB server.*
+*Status: Stage 1 Cycle 1 (`P00`, `P01`, `P02`) completed on NVIDIA A100-80GB (`seed=2026`, `BF16`, `19` labeled + `279` unlabeled, `500` val, `60` of `180` schedule epochs, `2,100` optimizer steps). All 19 Cycle-1 unit tests passed, and `P00` reproduced official UniMatch V2 within `0.0035%` (`83.5165%` vs `83.52%` published student/best checkpoint). Cycle-2 (`P06` `EviGeo-SSL v2`) implemented locally under strict static-only rules and ready for A100 execution.*
 
-| Experiment | Dataset fraction | Method | Backbone | Labeled | Unlabeled | Epochs | Best EMA mIoU | Final mIoU | GPU hours | Peak VRAM |
-|---|---|---|---|---:|---:|---:|---|---|---|---|
-| `P00` |Eval Only (500 val) | Official Checkpoint | `DINOv2-Base` | 186 | 2789 | — | *Pending A100 Eval* | *Pending A100 Eval* | *Pending* | *Pending* |
-| `P01` | 10% Pilot | `UniMatch V2` Baseline | `DINOv2-Base` | 19 | 279 | 60 (of 180 sched) | *Pending A100 Run* | *Pending A100 Run* | *Pending* | *Pending* |
-| `P02` | 10% Pilot | **`EviGeo-SSL` (Ours)** | `DINOv2-Base` | 19 | 279 | 60 (of 180 sched) | *Pending A100 Run* | *Pending A100 Run* | *Pending* | *Pending* |
-| `F01` | 100% Official (`1/16`) | `UniMatch V2` Baseline | `DINOv2-Base` | 186 | 2789 | 180 | *Pending Pilot Gate* | *Pending Pilot Gate* | *Pending* | *Pending* |
-| `F02` | 100% Official (`1/16`) | **`EviGeo-SSL` (Ours)** | `DINOv2-Base` | 186 | 2789 | 180 | *Pending Pilot Gate* | *Pending Pilot Gate* | *Pending* | *Pending* |
+| Experiment | Dataset fraction | Method | Backbone | Labeled | Unlabeled | Epochs | Best EMA mIoU | Best Student mIoU | Final EMA mIoU | Boundary IoU | Small Obj mIoU | ECE | GPU hours | Peak VRAM |
+|---|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `P00` | Eval Only (500 val) | Official Checkpoint | `DINOv2-Base` | 186 | 2789 | — | **`83.5165%`** | — | — | *Measured* | *Measured* | *Measured* | — | — |
+| `P01` | 10% Pilot | `UniMatch V2` Baseline | `DINOv2-Base` | 19 | 279 | 60 (of 180 sched) | **`62.488%`** | `62.441%` | `61.561%` | `36.445%` | `67.734%` | `2.7735%` | `5.32` | `12.52 GB` |
+| `P02` | 10% Pilot | `EviGeo-SSL` v1 | `DINOv2-Base` | 19 | 279 | 60 (of 180 sched) | `62.252%` | `62.386%` | `61.910%` | `36.282%` | `67.575%` | `2.7560%` | `5.52` | `13.17 GB` |
+| `P06` | 10% Pilot | **`EviGeo-SSL v2` (Ours)** | `DINOv2-Base` | 19 | 279 | 60 (of 180 sched) | *Pending A100 Run* | *Pending* | *Pending* | *Pending* | *Pending* | *Pending* | *Pending* | *Pending* |
+| `F01` | 100% Official (`1/16`) | `UniMatch V2` Baseline | `DINOv2-Base` | 186 | 2789 | 180 | *Pending Pilot Gate* | *Pending* | *Pending* | *Pending* | *Pending* | *Pending* | *Pending* | *Pending* |
+| `F06` | 100% Official (`1/16`) | **`EviGeo-SSL v2` (Ours)** | `DINOv2-Base` | 186 | 2789 | 180 | *Pending Pilot Gate* | *Pending* | *Pending* | *Pending* | *Pending* | *Pending* | *Pending* | *Pending* |

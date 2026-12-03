@@ -113,9 +113,16 @@ class StructuredExperimentLogger:
                 "loss_sup",
                 "loss_unsup",
                 "loss_evi",
+                "loss_iou",
+                "loss_proto",
+                "loss_feat",
                 "lr_backbone",
                 "grad_norm",
                 "mask_accept_ratio",
+                "recovered_pixel_ratio",
+                "proto_agree_ratio",
+                "sgmix_paste_ratio",
+                "feat_cos_sim",
                 "mean_vacuity",
                 "mean_entropy",
                 "mean_dual_jsd",
@@ -131,9 +138,13 @@ class StructuredExperimentLogger:
             cos_str = f", GradCos: {cos_val:+.3f}" if cos_val is not None else ""
             vac_val = record.get("mean_vacuity")
             vac_str = f", Vac: {vac_val:.3f}" if vac_val is not None else ""
+            rec_val = record.get("recovered_pixel_ratio")
+            rec_str = f", Rec: {rec_val:.3f}" if rec_val is not None else ""
+            sgm_val = record.get("sgmix_paste_ratio")
+            sgm_str = f", SGMix: {sgm_val:.3f}" if sgm_val is not None else ""
             self.info(
                 "Ep [%03d/%03d] Step [%04d/%04d] | LR: %.2e | Loss: %.4f (x: %.4f, u: %.4f) "
-                "| Accept: %.3f%s%s | VRAM: %.2fGB | %.2fs/it | ETA: %s",
+                "| Accept: %.3f%s%s%s%s | VRAM: %.2fGB | %.2fs/it | ETA: %s",
                 record["epoch"],
                 record["total_epochs"] - 1,
                 record["opt_step_in_epoch"],
@@ -143,6 +154,8 @@ class StructuredExperimentLogger:
                 record["loss_sup"],
                 record["loss_unsup"],
                 record["mask_accept_ratio"],
+                rec_str,
+                sgm_str,
                 vac_str,
                 cos_str,
                 record.get("peak_vram_gb", 0.0),

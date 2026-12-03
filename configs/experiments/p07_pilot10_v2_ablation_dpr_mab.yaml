@@ -1,0 +1,25 @@
+_base_: _base_cityscapes_dinov2_base.yaml
+experiment_id: P07_pilot10_v2_ablation_dpr_mab
+stage: pilot10_ablation
+description: "Stage 1 V2 Ablation — Baseline + DPR (Dual-Space Prototype Recovery & Soft Boundary Targets) + MAB-Loss"
+seed: 2026
+labeled_id_path: splits/cityscapes_pilot10/1_16/labeled.txt
+unlabeled_id_path: splits/cityscapes_pilot10/1_16/unlabeled.txt
+epochs: 180
+schedule_epochs: 180
+stop_at_epoch: 60
+logging:
+  save_path: "${OUTPUT_ROOT:-/data/outputs/unimatch_v2}/P07_pilot10_v2_ablation_dpr_mab"
+research:
+  method_variant: evigeo_v2
+  dpr:
+    enabled: true
+  sgmix:
+    enabled: false
+  hr_feat_distill:
+    enabled: false
+  mab_loss:
+    enabled: true
+  grad_harmonizer:
+    enabled: true
+    monitor_only: true

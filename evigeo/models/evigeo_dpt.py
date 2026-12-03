@@ -66,6 +66,29 @@ class AuxiliaryDirichletHead(nn.Module):
         return alpha
 
 
+class AsymmetricFeaturePredictor(nn.Module):
+    """
+    Lightweight training-only residual bottleneck predictor (`D -> hidden -> D`) mapping
+    strongly-perturbed student `path_1` features (`456x456`) to clean EMA teacher `path_1`
+    space (`HR-FeatDistill` in EviGeo-SSL v2).
+    Zero-initialized output projection starts as exact identity `x + 0` at Step 0 and is
+    unused during `eval()` -> ZERO inference parameter or latency overhead.
+    """
+
+    def __init__(self, in_features: int = 128, hidden_dim: int = 64) -> None:
+        super().__init__()
+        self.proj_in = nn.Conv2d(in_features, hidden_dim, kernel_size=1, stride=1, padding=0, bias=True)
+        self.act = nn.GELU()
+        self.proj_out = nn.Conv2d(hidden_dim, in_features, kernel_size=1, stride=1, padding=0, bias=True)
+        nn.init.zeros_(self.proj_out.weight)
+        if self.proj_out.bias is not None:
+            nn.init.zeros_(self.proj_out.bias)
+
+    def forward(self, dec_feat: torch.Tensor) -> torch.Tensor:
+        x = dec_feat.float()
+        return x + self.proj_out(self.act(self.proj_in(x)))
+
+
 class EviGeoDPT(nn.Module):
     """
     Unified DPT segmentor preserving exact upstream `backbone.*` and `head.*` weight hierarchy.
@@ -91,15 +114,19 @@ class EviGeoDPT(nn.Module):
         enable_evi_head: bool = False,
         evi_hidden_dim: int = 64,
         evi_feat_grad_scale: float = 0.0,
+        enable_feat_predictor: bool = False,
+        feat_pred_hidden_dim: int = 64,
         freeze_unused_mask_token: bool = True,
     ) -> None:
         super().__init__()
         self.encoder_size = encoder_size
         self.nclass = int(nclass)
+        self.features_dim = int(features)
         self.backbone_family = backbone_family
         self.comp_drop_mode = comp_drop_mode
         self.comp_drop_prob = float(comp_drop_prob)
         self.enable_evi_head = bool(enable_evi_head)
+        self.enable_feat_predictor = bool(enable_feat_predictor)
 
         if backbone_family == "dinov2":
             self.patch_size = 14
@@ -133,6 +160,14 @@ class EviGeoDPT(nn.Module):
             )
         else:
             self.aux_evi_head = None
+
+        if self.enable_feat_predictor:
+            self.feat_predictor: Optional[AsymmetricFeaturePredictor] = AsymmetricFeaturePredictor(
+                in_features=features,
+                hidden_dim=feat_pred_hidden_dim,
+            )
+        else:
+            self.feat_predictor = None
 
     def lock_backbone(self) -> None:
         for p in self.backbone.parameters():
@@ -209,7 +244,13 @@ class EviGeoDPT(nn.Module):
         x: torch.Tensor,
         comp_drop: bool = False,
         return_evi: bool = False,
-    ) -> Union[torch.Tensor, Tuple[torch.Tensor, Optional[torch.Tensor]]]:
+        return_feat: bool = False,
+        return_pred_feat: bool = False,
+    ) -> Union[
+        torch.Tensor,
+        Tuple[torch.Tensor, Optional[torch.Tensor]],
+        Tuple[torch.Tensor, torch.Tensor, Optional[torch.Tensor]],
+    ]:
         out_h = (x.shape[-2] // self.patch_size) * self.patch_size
         out_w = (x.shape[-1] // self.patch_size) * self.patch_size
         patch_h, patch_w = x.shape[-2] // self.patch_size, x.shape[-1] // self.patch_size
@@ -231,6 +272,12 @@ class EviGeoDPT(nn.Module):
                 alpha = None
             return logits, alpha
 
+        if return_feat:
+            if return_pred_feat:
+                pred_feat = self.feat_predictor(path_1) if self.feat_predictor is not None else None
+                return logits, path_1, pred_feat
+            return logits, path_1
+
         return logits
 
 
@@ -251,10 +298,17 @@ def build_segmentor_from_config(cfg: dict, load_pretrained_backbone: bool = True
 
     arch_spec = MODEL_CONFIGS[size_key]
     eadr_cfg = cfg["research"]["eadr"]
+    fd_cfg = cfg["research"].get("hr_feat_distill", {})
+    variant = cfg["research"]["method_variant"]
+
     enable_evi = (
-        cfg["research"]["method_variant"] == "evigeo"
+        variant == "evigeo"
         and bool(eadr_cfg["enabled"])
         and bool(eadr_cfg["use_dirichlet_head"])
+    )
+    enable_fpred = (
+        variant == "evigeo_v2"
+        and bool(fd_cfg.get("enabled", False))
     )
 
     model = EviGeoDPT(
@@ -269,6 +323,8 @@ def build_segmentor_from_config(cfg: dict, load_pretrained_backbone: bool = True
         enable_evi_head=enable_evi,
         evi_hidden_dim=int(eadr_cfg.get("evi_hidden_dim", 64)),
         evi_feat_grad_scale=float(eadr_cfg.get("evi_feat_grad_scale", 0.0)),
+        enable_feat_predictor=enable_fpred,
+        feat_pred_hidden_dim=int(fd_cfg.get("predictor_hidden_dim", 64)),
         freeze_unused_mask_token=bool(cfg.get("freeze_unused_mask_token", True)),
     )
 

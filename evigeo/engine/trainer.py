@@ -31,10 +31,17 @@ from evigeo.data.safe_semi_dataset import SafeSemiDataset
 from evigeo.data.samplers import DDPEquivalentSampler
 from evigeo.eval.evaluator import evaluate_segmentation
 from evigeo.logger_monitor import StructuredExperimentLogger
+from evigeo.losses.metric_aligned_loss import (
+    PresentClassSoftIoULoss,
+    compute_double_verified_unsup_loss,
+)
 from evigeo.losses.safe_ohem import SafeProbOhemCrossEntropy2d
 from evigeo.methods.evidential_reliability import EADRReliabilityModule, compute_dirichlet_evidential_loss
+from evigeo.methods.feature_distillation import HighResFeatureDistillation
 from evigeo.methods.geometric_consistency import PatchGeometricConsistency
 from evigeo.methods.grad_harmonizer import TerminalHeadGradHarmonizer
+from evigeo.methods.prototype_reliability import DualSpacePrototypeReliability
+from evigeo.methods.structure_mix import StructureGroundedMix
 from evigeo.methods.temporal_anchor import SlowEMATemporalAnchor
 from evigeo.models.evigeo_dpt import EviGeoDPT, build_segmentor_from_config
 from evigeo.reproducibility import build_worker_init_fn, collect_environment_metadata, seed_everything
@@ -262,18 +269,33 @@ class SemiSegResearchTrainer:
 
         self.criterion_u_none = nn.CrossEntropyLoss(reduction="none").to(self.device)
 
-        # Modular EviGeo-SSL components (pure pass-through when disabled!)
+        # Modular EviGeo-SSL v1 & v2 components (pure pass-through when disabled!)
         res_cfg = cfg["research"]
         self.eadr_mod = EADRReliabilityModule(int(cfg["nclass"]), res_cfg["eadr"]).to(self.device)
         self.pgc_mod = PatchGeometricConsistency(int(cfg["nclass"]), res_cfg["pgc"]).to(self.device)
         self.grad_harmonizer = TerminalHeadGradHarmonizer(res_cfg["grad_harmonizer"]).to(self.device)
         self.temporal_anchor = SlowEMATemporalAnchor(self.model_ema, res_cfg["temporal_anchor"]).to(self.device)
 
+        self.dpr_mod = DualSpacePrototypeReliability(
+            int(cfg["nclass"]),
+            raw_model.features_dim,
+            res_cfg["dpr"],
+        ).to(self.device)
+        self.sgmix_mod = StructureGroundedMix(int(cfg["nclass"]), res_cfg["sgmix"]).to(self.device)
+        self.feat_distill_mod = HighResFeatureDistillation(res_cfg["hr_feat_distill"]).to(self.device)
+        self.soft_iou_criterion = PresentClassSoftIoULoss(
+            nclass=int(cfg["nclass"]),
+            ignore_index=int(cfg.get("ignore_index", 255)),
+            min_pixels=int(res_cfg["mab_loss"].get("sup_iou_min_pixels", 32)),
+        ).to(self.device)
+
     def _capture_research_state(self) -> Dict[str, Any]:
         return {
             "eadr": self.eadr_mod.state_dict(),
             "pgc": self.pgc_mod.state_dict(),
             "grad_harmonizer": self.grad_harmonizer.state_dict(),
+            "dpr": self.dpr_mod.state_dict(),
+            "sgmix": self.sgmix_mod.state_dict(),
         }
 
     def _restore_research_state(self, state: Dict[str, Any]) -> None:
@@ -285,6 +307,10 @@ class SemiSegResearchTrainer:
             self.pgc_mod.load_state_dict(state["pgc"], strict=False)
         if "grad_harmonizer" in state:
             self.grad_harmonizer.load_state_dict(state["grad_harmonizer"], strict=False)
+        if "dpr" in state:
+            self.dpr_mod.load_state_dict(state["dpr"], strict=False)
+        if "sgmix" in state:
+            self.sgmix_mod.load_state_dict(state["sgmix"], strict=False)
 
     def train(self) -> Dict[str, Any]:
         cfg = self.cfg
@@ -324,17 +350,22 @@ class SemiSegResearchTrainer:
             "total_schedule_opt_steps": total_schedule_opt_steps,
         }))
         self.exp_logger.info(
-            "Model Params — Total: %.2fM | Encoder: %.2fM | Decoder: %.2fM | AuxEvi: %.3fM",
+            "Model Params — Total: %.2fM | Encoder: %.2fM | Decoder: %.2fM | AuxEvi: %.3fM | FeatPred: %.3fM",
             count_params(raw_net),
             count_params(raw_net.backbone),
             count_params(raw_net.head),
             count_params(raw_net.aux_evi_head) if raw_net.aux_evi_head is not None else 0.0,
+            count_params(raw_net.feat_predictor) if raw_net.feat_predictor is not None else 0.0,
         )
 
         start_epoch = 0
         global_opt_step = 0
         best_student_miou, best_ema_miou = 0.0, 0.0
         best_student_epoch, best_ema_epoch = 0, 0
+        best_ema_boundary_iou: Optional[float] = None
+        best_ema_small_obj_miou: Optional[float] = None
+        best_ema_tail_miou: Optional[float] = None
+        best_ema_ece: Optional[float] = None
         prior_gpu_seconds = 0.0
 
         resumed = self.ckpt_mgr.try_resume(
@@ -352,7 +383,12 @@ class SemiSegResearchTrainer:
             best_ema_miou = float(resumed.get("best_ema_miou", resumed.get("previous_best_ema", 0.0)))
             best_student_epoch = int(resumed.get("best_student_epoch", resumed.get("best_epoch", 0)))
             best_ema_epoch = int(resumed.get("best_ema_epoch", resumed.get("best_epoch_ema", 0)))
-            prior_gpu_seconds = float(resumed.get("extra_metrics", {}).get("cumulative_gpu_hours", 0.0)) * 3600.0
+            ext_m = resumed.get("extra_metrics", {})
+            prior_gpu_seconds = float(ext_m.get("cumulative_gpu_hours", 0.0)) * 3600.0
+            best_ema_boundary_iou = ext_m.get("best_ema_boundary_iou")
+            best_ema_small_obj_miou = ext_m.get("best_ema_small_obj_miou")
+            best_ema_tail_miou = ext_m.get("best_ema_tail_miou")
+            best_ema_ece = ext_m.get("best_ema_ece")
             self._restore_research_state(resumed.get("research_state", {}))
             self.exp_logger.info(
                 "Resumed safely from %s at epoch %d (best EMA: %.2f%% @ep-%d)",
@@ -362,9 +398,31 @@ class SemiSegResearchTrainer:
                 best_ema_epoch,
             )
 
-        is_evigeo = cfg["research"]["method_variant"] == "evigeo"
+        variant = str(cfg["research"]["method_variant"])
+        is_evigeo = variant == "evigeo"
+        is_evigeo_v2 = variant == "evigeo_v2"
         eadr_cfg = cfg["research"]["eadr"]
+        dpr_cfg = cfg["research"]["dpr"]
+        fd_cfg = cfg["research"]["hr_feat_distill"]
+        mab_cfg = cfg["research"]["mab_loss"]
+
         need_evi_head = is_evigeo and bool(eadr_cfg["enabled"]) and bool(eadr_cfg["use_dirichlet_head"])
+        need_feat_pred = is_evigeo_v2 and bool(fd_cfg.get("enabled", False)) and (raw_net.feat_predictor is not None)
+        mab_on = is_evigeo_v2 and bool(mab_cfg.get("enabled", False))
+        sup_iou_weight = float(mab_cfg.get("sup_soft_iou_weight", 0.25)) if mab_on else 0.0
+        sup_proto_weight = (
+            float(dpr_cfg.get("sup_proto_weight", 0.10))
+            if (is_evigeo_v2 and bool(dpr_cfg.get("enabled", False)))
+            else 0.0
+        )
+        unsup_hard_blend = float(mab_cfg.get("unsup_hard_blend", 0.30)) if mab_on else 0.0
+        unsup_hard_thresh = float(mab_cfg.get("unsup_hard_thresh_ce", 0.3567))
+        unsup_min_kept = int(mab_cfg.get("unsup_min_kept", 200000))
+        unsup_ref_px = int(mab_cfg.get("unsup_ref_pixels", 1273608))
+        unsup_max_ce = float(mab_cfg.get("unsup_max_ce_cap", 3.50))
+        hard_warm_ep = int(mab_cfg.get("hard_warmup_epochs", 2))
+        ignore_idx = int(cfg.get("ignore_index", 255))
+
         conf_thresh = float(cfg["conf_thresh"])
         unsup_weight = float(cfg.get("unlabeled_loss_weight", 1.0))
         poly_power = float(cfg.get("poly_power", 0.9))
@@ -404,19 +462,33 @@ class SemiSegResearchTrainer:
             m_loss_x = AverageMeter()
             m_loss_u = AverageMeter()
             m_loss_evi = AverageMeter()
+            m_loss_iou = AverageMeter()
+            m_loss_proto = AverageMeter()
+            m_loss_feat = AverageMeter()
             m_accept = AverageMeter()
 
             kl_anneal_ep = max(1, int(eadr_cfg.get("evi_kl_anneal_epochs", 10)))
             cur_kl_weight = float(eadr_cfg.get("evi_kl_weight", 0.02)) * min(1.0, float(epoch + 1) / float(kl_anneal_ep))
             evi_loss_weight = float(eadr_cfg.get("evi_loss_weight", 0.05)) if need_evi_head else 0.0
+            eff_fd_weight = self.feat_distill_mod.get_effective_weight(epoch) if is_evigeo_v2 else 0.0
+            hard_ramp = (
+                min(1.0, float(epoch + 1) / float(hard_warm_ep + 1))
+                if (hard_warm_ep > 0 and epoch < hard_warm_ep)
+                else 1.0
+            )
+            eff_hard_blend = unsup_hard_blend * hard_ramp
 
             step_t0 = time.time()
             accum_loss_val = 0.0
             accum_lx_val = 0.0
             accum_lu_val = 0.0
             accum_le_val = 0.0
+            accum_liou_val = 0.0
+            accum_lproto_val = 0.0
+            accum_lfeat_val = 0.0
             accum_acc_val = 0.0
             last_eadr_stats: Dict[str, Any] = {}
+            last_v2_stats: Dict[str, Any] = {}
             last_gh_stats: Dict[str, Any] = {}
 
             effective_max_opt = (
@@ -450,168 +522,373 @@ class SemiSegResearchTrainer:
                 cutmix_box1 = cutmix_box1.to(self.device, non_blocking=True).long()
                 cutmix_box2 = cutmix_box2.to(self.device, non_blocking=True).long()
 
-                # 1. EMA Teacher prediction on weak unlabeled view
-                with torch.no_grad():
-                    with torch.amp.autocast(
-                        device_type=self.device.type,
-                        dtype=self.amp_dtype,
-                        enabled=self.amp_enabled,
-                    ):
-                        if need_evi_head:
-                            pred_u_w, alpha_u_w = self.model_ema(img_u_w, return_evi=True)
-                        else:
-                            pred_u_w = self.model_ema(img_u_w)
-                            alpha_u_w = None
-
-                    t_sig = self.eadr_mod.extract_teacher_signals(
-                        pred_u_w=pred_u_w,
-                        alpha_u_w=alpha_u_w,
-                        ignore_mask=ignore_mask,
-                        update_stats=is_evigeo,
-                    )
-                    conf_w = t_sig["conf_w"]
-                    mask_w = t_sig["mask_w"]
-                    ent_w = t_sig["entropy_w"]
-                    vac_w = t_sig["vacuity_w"]
-
-                    if is_evigeo and self.pgc_mod.enabled and self.pgc_mod.reliability_cutmix:
-                        sbnd_w = self.pgc_mod.compute_semantic_boundary_map(mask_w)
-                        cutmix_box1, cutmix_box2 = self.pgc_mod.maybe_refine_cutmix_boxes(
-                            cutmix_box1, cutmix_box2, conf_w, vac_w, sbnd_w, ignore_mask
-                        )
-
-                    # Consistent spatial CutMix across images and ALL teacher maps
-                    img_u_s1 = _cutmix_image(img_u_s1, cutmix_box1)
-                    img_u_s2 = _cutmix_image(img_u_s2, cutmix_box2)
-
-                    mask_cm1 = _cutmix_2d(mask_w, cutmix_box1)
-                    conf_cm1 = _cutmix_2d(conf_w, cutmix_box1)
-                    ent_cm1 = _cutmix_2d(ent_w, cutmix_box1)
-                    vac_cm1 = _cutmix_2d(vac_w, cutmix_box1)
-                    ign_cm1 = _cutmix_2d(ignore_mask, cutmix_box1)
-
-                    mask_cm2 = _cutmix_2d(mask_w, cutmix_box2)
-                    conf_cm2 = _cutmix_2d(conf_w, cutmix_box2)
-                    ent_cm2 = _cutmix_2d(ent_w, cutmix_box2)
-                    vac_cm2 = _cutmix_2d(vac_w, cutmix_box2)
-                    ign_cm2 = _cutmix_2d(ignore_mask, cutmix_box2)
-
-                    temp_factor_w = self.temporal_anchor.compute_temporal_factor(img_u_w, mask_w)
-                    tf_cm1 = _cutmix_2d(temp_factor_w, cutmix_box1)
-                    tf_cm2 = _cutmix_2d(temp_factor_w, cutmix_box2)
-
-                # 2. Student forward pass (BF16 compute -> FP32 losses)
                 ddp_no_sync = (
                     self.model.no_sync()  # type: ignore[attr-defined]
                     if (self.is_ddp and not is_window_end)
                     else torch.enable_grad()
                 )
-                with ddp_no_sync:
-                    with torch.amp.autocast(
-                        device_type=self.device.type,
-                        dtype=self.amp_dtype,
-                        enabled=self.amp_enabled,
-                    ):
-                        if need_evi_head:
-                            pred_x, alpha_x = self.model(img_x, return_evi=True)
-                        else:
-                            pred_x = self.model(img_x)
-                            alpha_x = None
 
-                        pred_u_cat = self.model(torch.cat((img_u_s1, img_u_s2), dim=0), comp_drop=True)
-                        pred_u_s1, pred_u_s2 = pred_u_cat.chunk(2, dim=0)
+                if is_evigeo_v2:
+                    # ==================== EviGeo-SSL v2 (ProtoGeo-SSL) Branch ====================
+                    with torch.no_grad():
+                        with torch.amp.autocast(
+                            device_type=self.device.type,
+                            dtype=self.amp_dtype,
+                            enabled=self.amp_enabled,
+                        ):
+                            pred_u_w, feat_u_w = self.model_ema(img_u_w, return_feat=True)  # type: ignore[misc]
 
-                    # All losses & reliability math strictly in float32
-                    loss_x = self.criterion_l(pred_x.float(), mask_x)
-
-                    if need_evi_head and alpha_x is not None:
-                        loss_evi = compute_dirichlet_evidential_loss(
-                            alpha_x,
-                            mask_x,
-                            ignore_index=int(cfg.get("ignore_index", 255)),
-                            kl_weight=cur_kl_weight,
-                        )
-                    else:
-                        loss_evi = pred_x.float().sum() * 0.0
-
-                    valid1 = ign_cm1.ne(255)
-                    valid2 = ign_cm2.ne(255)
-                    n_val1 = int(valid1.sum().item())
-                    n_val2 = int(valid2.sum().item())
-
-                    if not is_evigeo:
-                        # 100% exact upstream UniMatch V2 loss with zero-valid-pixel guard
-                        w1 = (conf_cm1.ge(conf_thresh) & valid1).float()
-                        w2 = (conf_cm2.ge(conf_thresh) & valid2).float()
-                        raw_valid_w = ignore_mask.ne(255)
-                        n_raw_val = int(raw_valid_w.sum().item())
-                        accept_ratio = (
-                            float((conf_w.ge(conf_thresh) & raw_valid_w).sum().item() / n_raw_val)
-                            if n_raw_val > 0
-                            else 0.0
-                        )
-                        last_eadr_stats = {"mask_accept_ratio": accept_ratio}
-                    else:
-                        w1, w2, last_eadr_stats = self.eadr_mod.compute_stream_weights(
+                        v2_sig = self.dpr_mod.extract_teacher_signals(
+                            pred_u_w=pred_u_w,
+                            feat_u_w=feat_u_w,
+                            ignore_mask=ignore_mask,
                             epoch=epoch,
-                            mask_cm1=mask_cm1,
-                            conf_cm1=conf_cm1,
-                            ent_cm1=ent_cm1,
-                            vac_cm1=vac_cm1,
-                            ign_cm1=ign_cm1,
-                            mask_cm2=mask_cm2,
-                            conf_cm2=conf_cm2,
-                            ent_cm2=ent_cm2,
-                            vac_cm2=vac_cm2,
-                            ign_cm2=ign_cm2,
-                            pred_u_s1=pred_u_s1,
-                            pred_u_s2=pred_u_s2,
-                            cutmix_box1=cutmix_box1,
-                            cutmix_box2=cutmix_box2,
+                            update_stats=True,
                         )
-                        w1, w2 = self.pgc_mod.modulate_weights(
-                            w1=w1,
-                            w2=w2,
-                            img_u_w=img_u_w,
+                        conf_w = v2_sig["conf_w"]
+                        mask_w = v2_sig["mask_w"]
+                        ent_w = v2_sig["entropy_w"]
+                        sbnd_w = v2_sig["sem_bnd_w"]
+                        pagree_w = v2_sig["proto_agree_w"]
+                        ptop2_w = v2_sig["proto_top2_w"]
+                        ptprob_w = v2_sig["proto_target_prob_w"]
+                        q_w_bf16 = v2_sig["q_w_bf16"]
+
+                        img_u_s1 = _cutmix_image(img_u_s1, cutmix_box1)
+                        img_u_s2 = _cutmix_image(img_u_s2, cutmix_box2)
+
+                        mask_cm1 = _cutmix_2d(mask_w, cutmix_box1)
+                        conf_cm1 = _cutmix_2d(conf_w, cutmix_box1)
+                        sbnd_cm1 = _cutmix_2d(sbnd_w, cutmix_box1)
+                        pagree_cm1 = _cutmix_2d(pagree_w, cutmix_box1)
+                        ptop2_cm1 = _cutmix_2d(ptop2_w, cutmix_box1)
+                        ptprob_cm1 = _cutmix_2d(ptprob_w, cutmix_box1)
+                        ign_cm1 = _cutmix_2d(ignore_mask, cutmix_box1)
+                        q_cm1_bf16 = _cutmix_image(q_w_bf16, cutmix_box1)
+
+                        mask_cm2 = _cutmix_2d(mask_w, cutmix_box2)
+                        conf_cm2 = _cutmix_2d(conf_w, cutmix_box2)
+                        sbnd_cm2 = _cutmix_2d(sbnd_w, cutmix_box2)
+                        pagree_cm2 = _cutmix_2d(pagree_w, cutmix_box2)
+                        ptop2_cm2 = _cutmix_2d(ptop2_w, cutmix_box2)
+                        ptprob_cm2 = _cutmix_2d(ptprob_w, cutmix_box2)
+                        ign_cm2 = _cutmix_2d(ignore_mask, cutmix_box2)
+                        q_cm2_bf16 = _cutmix_image(q_w_bf16, cutmix_box2)
+                        del q_w_bf16
+
+                        gt_paste_mask1 = torch.zeros_like(ign_cm1, dtype=torch.bool)
+                        img_u_s2, mask_cm2, ign_cm2, gt_paste_mask2, sgmix_ratio = self.sgmix_mod.maybe_mix_stream2(
+                            img_x=img_x,
+                            mask_x=mask_x,
+                            img_u_s2=img_u_s2,
+                            mask_cm2=mask_cm2,
+                            ign_cm2=ign_cm2,
                             mask_w=mask_w,
                             ignore_mask=ignore_mask,
-                            mask_cm1=mask_cm1,
-                            mask_cm2=mask_cm2,
-                            ign_cm1=ign_cm1,
-                            ign_cm2=ign_cm2,
-                            cutmix_box1=cutmix_box1,
-                            cutmix_box2=cutmix_box2,
-                        )
-                        if self.temporal_anchor.enabled:
-                            w1 = w1 * tf_cm1
-                            w2 = w2 * tf_cm2
-                        accept_ratio = float(last_eadr_stats["mask_accept_ratio"])
-
-                    ce_s1 = self.criterion_u_none(pred_u_s1.float(), mask_cm1)
-                    ce_s2 = self.criterion_u_none(pred_u_s2.float(), mask_cm2)
-
-                    loss_u_s1 = (ce_s1 * w1).sum() / float(max(1, n_val1)) if n_val1 > 0 else (pred_u_s1.float().sum() * 0.0)
-                    loss_u_s2 = (ce_s2 * w2).sum() / float(max(1, n_val2)) if n_val2 > 0 else (pred_u_s2.float().sum() * 0.0)
-                    loss_u_s = 0.5 * (loss_u_s1 + loss_u_s2)
-
-                    conflict_scale, last_gh_stats = self.grad_harmonizer.compute_scale_and_telemetry(
-                        loss_sup=loss_x,
-                        loss_unsup=loss_u_s,
-                        terminal_params=raw_net.get_terminal_classifier_params(),
-                    )
-
-                    micro_loss = 0.5 * (loss_x + unsup_weight * conflict_scale * loss_u_s) + evi_loss_weight * loss_evi
-                    if not torch.isfinite(micro_loss):
-                        raise FloatingPointError(
-                            f"Non-finite loss encountered at epoch={epoch}, micro_idx={micro_idx}: "
-                            f"total={micro_loss.item()}, x={loss_x.item()}, u={loss_u_s.item()}, evi={loss_evi.item()}"
+                            ignore_index=ignore_idx,
                         )
 
-                    scaled_micro_loss = micro_loss / float(eff_accum)
-                    if self.grad_scaler is not None:
-                        self.grad_scaler.scale(scaled_micro_loss).backward()
-                    else:
-                        scaled_micro_loss.backward()
+                    with ddp_no_sync:
+                        with torch.amp.autocast(
+                            device_type=self.device.type,
+                            dtype=self.amp_dtype,
+                            enabled=self.amp_enabled,
+                        ):
+                            pred_x, feat_x = self.model(img_x, return_feat=True)  # type: ignore[misc]
+                            if need_feat_pred:
+                                pred_u_cat, _feat_u_cat, pfeat_u_cat = self.model(  # type: ignore[misc]
+                                    torch.cat((img_u_s1, img_u_s2), dim=0),
+                                    comp_drop=True,
+                                    return_feat=True,
+                                    return_pred_feat=True,
+                                )
+                                pred_u_s1, pred_u_s2 = pred_u_cat.chunk(2, dim=0)
+                                pfeat_u_s1, pfeat_u_s2 = pfeat_u_cat.chunk(2, dim=0)
+                            else:
+                                pred_u_cat = self.model(torch.cat((img_u_s1, img_u_s2), dim=0), comp_drop=True)
+                                pred_u_s1, pred_u_s2 = pred_u_cat.chunk(2, dim=0)
+                                pfeat_u_s1, pfeat_u_s2 = None, None
+
+                        # Update unit-sphere prototypes from permitted labeled features first
+                        self.dpr_mod.update_prototypes_from_labeled(feat_x, mask_x, ignore_index=ignore_idx)
+
+                        loss_ohem_x = self.criterion_l(pred_x.float(), mask_x)
+                        loss_iou_x = (
+                            self.soft_iou_criterion(pred_x.float(), mask_x)
+                            if sup_iou_weight > 0.0
+                            else (pred_x.float().sum() * 0.0)
+                        )
+                        loss_proto_x = (
+                            self.dpr_mod.compute_supervised_proto_loss(feat_x, mask_x, ignore_index=ignore_idx)
+                            if sup_proto_weight > 0.0
+                            else (feat_x.float().sum() * 0.0)
+                        )
+                        loss_x = loss_ohem_x + sup_iou_weight * loss_iou_x + sup_proto_weight * loss_proto_x
+                        loss_evi = pred_x.float().sum() * 0.0
+
+                        w1, pix_loss1, dv1, s1_stats = self.dpr_mod.compute_stream_weights_and_pixel_loss(
+                            epoch=epoch,
+                            pred_u_s=pred_u_s1,
+                            mask_cm=mask_cm1,
+                            conf_cm=conf_cm1,
+                            sem_bnd_cm=sbnd_cm1,
+                            proto_agree_cm=pagree_cm1,
+                            proto_top2_cm=ptop2_cm1,
+                            proto_target_prob_cm=ptprob_cm1,
+                            q_cm_bf16=q_cm1_bf16,
+                            ign_cm=ign_cm1,
+                            gt_paste_mask=gt_paste_mask1,
+                        )
+                        w2, pix_loss2, dv2, s2_stats = self.dpr_mod.compute_stream_weights_and_pixel_loss(
+                            epoch=epoch,
+                            pred_u_s=pred_u_s2,
+                            mask_cm=mask_cm2,
+                            conf_cm=conf_cm2,
+                            sem_bnd_cm=sbnd_cm2,
+                            proto_agree_cm=pagree_cm2,
+                            proto_top2_cm=ptop2_cm2,
+                            proto_target_prob_cm=ptprob_cm2,
+                            q_cm_bf16=q_cm2_bf16,
+                            ign_cm=ign_cm2,
+                            gt_paste_mask=gt_paste_mask2,
+                        )
+
+                        loss_u_s1, _ = compute_double_verified_unsup_loss(
+                            pix_loss1,
+                            w1,
+                            ign_cm1.ne(255),
+                            dv1,
+                            hard_blend=eff_hard_blend,
+                            hard_thresh_ce=unsup_hard_thresh,
+                            min_kept=unsup_min_kept,
+                            ref_pixels=unsup_ref_px,
+                            max_ce_cap=unsup_max_ce,
+                        )
+                        loss_u_s2, _ = compute_double_verified_unsup_loss(
+                            pix_loss2,
+                            w2,
+                            ign_cm2.ne(255),
+                            dv2,
+                            hard_blend=eff_hard_blend,
+                            hard_thresh_ce=unsup_hard_thresh,
+                            min_kept=unsup_min_kept,
+                            ref_pixels=unsup_ref_px,
+                            max_ce_cap=unsup_max_ce,
+                        )
+                        loss_u_s = 0.5 * (loss_u_s1 + loss_u_s2)
+
+                        if need_feat_pred and eff_fd_weight > 0.0:
+                            loss_feat, feat_cos = self.feat_distill_mod.compute_loss(
+                                pfeat_u_s1=pfeat_u_s1,
+                                pfeat_u_s2=pfeat_u_s2,
+                                feat_u_w=feat_u_w,
+                                cutmix_box1=cutmix_box1,
+                                cutmix_box2=cutmix_box2,
+                                ign_cm1=ign_cm1,
+                                ign_cm2=ign_cm2,
+                                sem_bnd_w=sbnd_w,
+                                entropy_w=ent_w,
+                                gt_paste_mask2=gt_paste_mask2,
+                            )
+                        else:
+                            loss_feat = (
+                                pfeat_u_s1.float().sum() * 0.0
+                                if pfeat_u_s1 is not None
+                                else (pred_x.float().sum() * 0.0)
+                            )
+                            feat_cos = None
+
+                        conflict_scale, last_gh_stats = self.grad_harmonizer.compute_scale_and_telemetry(
+                            loss_sup=loss_x,
+                            loss_unsup=loss_u_s,
+                            terminal_params=raw_net.get_terminal_classifier_params(),
+                        )
+
+                        micro_loss = (
+                            0.5 * (loss_x + unsup_weight * conflict_scale * loss_u_s)
+                            + eff_fd_weight * loss_feat
+                        )
+                        if not torch.isfinite(micro_loss):
+                            raise FloatingPointError(
+                                f"Non-finite v2 loss encountered at epoch={epoch}, micro_idx={micro_idx}: "
+                                f"total={micro_loss.item()}, x={loss_x.item()}, u={loss_u_s.item()}, feat={loss_feat.item()}"
+                            )
+
+                        scaled_micro_loss = micro_loss / float(eff_accum)
+                        if self.grad_scaler is not None:
+                            self.grad_scaler.scale(scaled_micro_loss).backward()
+                        else:
+                            scaled_micro_loss.backward()
+
+                    accept_ratio = 0.5 * (s1_stats["mask_accept_ratio"] + s2_stats["mask_accept_ratio"])
+                    last_v2_stats = {
+                        "recovered_pixel_ratio": round(
+                            0.5 * (s1_stats["recovered_pixel_ratio"] + s2_stats["recovered_pixel_ratio"]), 4
+                        ),
+                        "proto_agree_ratio": round(s1_stats["proto_agree_ratio"], 4),
+                        "sgmix_paste_ratio": round(sgmix_ratio, 4),
+                        "feat_cos_sim": round(feat_cos, 4) if feat_cos is not None else None,
+                    }
+                    accum_liou_val += float(loss_iou_x.item()) / float(eff_accum)
+                    accum_lproto_val += float(loss_proto_x.item()) / float(eff_accum)
+                    accum_lfeat_val += float(loss_feat.item()) / float(eff_accum)
+                else:
+                    # ==================== Baseline & EviGeo-SSL v1 Branch (Bitwise Preserved) ====================
+                    with torch.no_grad():
+                        with torch.amp.autocast(
+                            device_type=self.device.type,
+                            dtype=self.amp_dtype,
+                            enabled=self.amp_enabled,
+                        ):
+                            if need_evi_head:
+                                pred_u_w, alpha_u_w = self.model_ema(img_u_w, return_evi=True)
+                            else:
+                                pred_u_w = self.model_ema(img_u_w)
+                                alpha_u_w = None
+
+                        t_sig = self.eadr_mod.extract_teacher_signals(
+                            pred_u_w=pred_u_w,
+                            alpha_u_w=alpha_u_w,
+                            ignore_mask=ignore_mask,
+                            update_stats=is_evigeo,
+                        )
+                        conf_w = t_sig["conf_w"]
+                        mask_w = t_sig["mask_w"]
+                        ent_w = t_sig["entropy_w"]
+                        vac_w = t_sig["vacuity_w"]
+
+                        if is_evigeo and self.pgc_mod.enabled and self.pgc_mod.reliability_cutmix:
+                            sbnd_w = self.pgc_mod.compute_semantic_boundary_map(mask_w)
+                            cutmix_box1, cutmix_box2 = self.pgc_mod.maybe_refine_cutmix_boxes(
+                                cutmix_box1, cutmix_box2, conf_w, vac_w, sbnd_w, ignore_mask
+                            )
+
+                        # Consistent spatial CutMix across images and ALL teacher maps
+                        img_u_s1 = _cutmix_image(img_u_s1, cutmix_box1)
+                        img_u_s2 = _cutmix_image(img_u_s2, cutmix_box2)
+
+                        mask_cm1 = _cutmix_2d(mask_w, cutmix_box1)
+                        conf_cm1 = _cutmix_2d(conf_w, cutmix_box1)
+                        ent_cm1 = _cutmix_2d(ent_w, cutmix_box1)
+                        vac_cm1 = _cutmix_2d(vac_w, cutmix_box1)
+                        ign_cm1 = _cutmix_2d(ignore_mask, cutmix_box1)
+
+                        mask_cm2 = _cutmix_2d(mask_w, cutmix_box2)
+                        conf_cm2 = _cutmix_2d(conf_w, cutmix_box2)
+                        ent_cm2 = _cutmix_2d(ent_w, cutmix_box2)
+                        vac_cm2 = _cutmix_2d(vac_w, cutmix_box2)
+                        ign_cm2 = _cutmix_2d(ignore_mask, cutmix_box2)
+
+                        temp_factor_w = self.temporal_anchor.compute_temporal_factor(img_u_w, mask_w)
+                        tf_cm1 = _cutmix_2d(temp_factor_w, cutmix_box1)
+                        tf_cm2 = _cutmix_2d(temp_factor_w, cutmix_box2)
+
+                    with ddp_no_sync:
+                        with torch.amp.autocast(
+                            device_type=self.device.type,
+                            dtype=self.amp_dtype,
+                            enabled=self.amp_enabled,
+                        ):
+                            if need_evi_head:
+                                pred_x, alpha_x = self.model(img_x, return_evi=True)
+                            else:
+                                pred_x = self.model(img_x)
+                                alpha_x = None
+
+                            pred_u_cat = self.model(torch.cat((img_u_s1, img_u_s2), dim=0), comp_drop=True)
+                            pred_u_s1, pred_u_s2 = pred_u_cat.chunk(2, dim=0)
+
+                        # All losses & reliability math strictly in float32
+                        loss_x = self.criterion_l(pred_x.float(), mask_x)
+
+                        if need_evi_head and alpha_x is not None:
+                            loss_evi = compute_dirichlet_evidential_loss(
+                                alpha_x,
+                                mask_x,
+                                ignore_index=ignore_idx,
+                                kl_weight=cur_kl_weight,
+                            )
+                        else:
+                            loss_evi = pred_x.float().sum() * 0.0
+
+                        valid1 = ign_cm1.ne(255)
+                        valid2 = ign_cm2.ne(255)
+                        n_val1 = int(valid1.sum().item())
+                        n_val2 = int(valid2.sum().item())
+
+                        if not is_evigeo:
+                            # 100% exact upstream UniMatch V2 loss with zero-valid-pixel guard
+                            w1 = (conf_cm1.ge(conf_thresh) & valid1).float()
+                            w2 = (conf_cm2.ge(conf_thresh) & valid2).float()
+                            raw_valid_w = ignore_mask.ne(255)
+                            n_raw_val = int(raw_valid_w.sum().item())
+                            accept_ratio = (
+                                float((conf_w.ge(conf_thresh) & raw_valid_w).sum().item() / n_raw_val)
+                                if n_raw_val > 0
+                                else 0.0
+                            )
+                            last_eadr_stats = {"mask_accept_ratio": accept_ratio}
+                        else:
+                            w1, w2, last_eadr_stats = self.eadr_mod.compute_stream_weights(
+                                epoch=epoch,
+                                mask_cm1=mask_cm1,
+                                conf_cm1=conf_cm1,
+                                ent_cm1=ent_cm1,
+                                vac_cm1=vac_cm1,
+                                ign_cm1=ign_cm1,
+                                mask_cm2=mask_cm2,
+                                conf_cm2=conf_cm2,
+                                ent_cm2=ent_cm2,
+                                vac_cm2=vac_cm2,
+                                ign_cm2=ign_cm2,
+                                pred_u_s1=pred_u_s1,
+                                pred_u_s2=pred_u_s2,
+                                cutmix_box1=cutmix_box1,
+                                cutmix_box2=cutmix_box2,
+                            )
+                            w1, w2 = self.pgc_mod.modulate_weights(
+                                w1=w1,
+                                w2=w2,
+                                img_u_w=img_u_w,
+                                mask_w=mask_w,
+                                ignore_mask=ignore_mask,
+                                mask_cm1=mask_cm1,
+                                mask_cm2=mask_cm2,
+                                ign_cm1=ign_cm1,
+                                ign_cm2=ign_cm2,
+                                cutmix_box1=cutmix_box1,
+                                cutmix_box2=cutmix_box2,
+                            )
+                            if self.temporal_anchor.enabled:
+                                w1 = w1 * tf_cm1
+                                w2 = w2 * tf_cm2
+                            accept_ratio = float(last_eadr_stats["mask_accept_ratio"])
+
+                        ce_s1 = self.criterion_u_none(pred_u_s1.float(), mask_cm1)
+                        ce_s2 = self.criterion_u_none(pred_u_s2.float(), mask_cm2)
+
+                        loss_u_s1 = (ce_s1 * w1).sum() / float(max(1, n_val1)) if n_val1 > 0 else (pred_u_s1.float().sum() * 0.0)
+                        loss_u_s2 = (ce_s2 * w2).sum() / float(max(1, n_val2)) if n_val2 > 0 else (pred_u_s2.float().sum() * 0.0)
+                        loss_u_s = 0.5 * (loss_u_s1 + loss_u_s2)
+
+                        conflict_scale, last_gh_stats = self.grad_harmonizer.compute_scale_and_telemetry(
+                            loss_sup=loss_x,
+                            loss_unsup=loss_u_s,
+                            terminal_params=raw_net.get_terminal_classifier_params(),
+                        )
+
+                        micro_loss = 0.5 * (loss_x + unsup_weight * conflict_scale * loss_u_s) + evi_loss_weight * loss_evi
+                        if not torch.isfinite(micro_loss):
+                            raise FloatingPointError(
+                                f"Non-finite loss encountered at epoch={epoch}, micro_idx={micro_idx}: "
+                                f"total={micro_loss.item()}, x={loss_x.item()}, u={loss_u_s.item()}, evi={loss_evi.item()}"
+                            )
+
+                        scaled_micro_loss = micro_loss / float(eff_accum)
+                        if self.grad_scaler is not None:
+                            self.grad_scaler.scale(scaled_micro_loss).backward()
+                        else:
+                            scaled_micro_loss.backward()
 
                 accum_loss_val += float(micro_loss.item()) / float(eff_accum)
                 accum_lx_val += float(loss_x.item()) / float(eff_accum)
@@ -648,6 +925,9 @@ class SemiSegResearchTrainer:
                     m_loss_x.update(accum_lx_val)
                     m_loss_u.update(accum_lu_val)
                     m_loss_evi.update(accum_le_val)
+                    m_loss_iou.update(accum_liou_val)
+                    m_loss_proto.update(accum_lproto_val)
+                    m_loss_feat.update(accum_lfeat_val)
                     m_accept.update(accum_acc_val)
 
                     # Exact Poly LR schedule indexed by optimizer step
@@ -687,8 +967,19 @@ class SemiSegResearchTrainer:
                         "loss_sup": round(m_loss_x.avg, 5),
                         "loss_unsup": round(m_loss_u.avg, 5),
                         "loss_evi": round(m_loss_evi.avg, 5),
+                        "loss_iou": round(m_loss_iou.avg, 5) if is_evigeo_v2 else None,
+                        "loss_proto": round(m_loss_proto.avg, 5) if is_evigeo_v2 else None,
+                        "loss_feat": round(m_loss_feat.avg, 5) if is_evigeo_v2 else None,
                         "grad_norm": round(grad_norm_val, 4) if grad_norm_val is not None else None,
                         "mask_accept_ratio": round(m_accept.avg, 4),
+                        "recovered_pixel_ratio": (
+                            last_v2_stats.get("recovered_pixel_ratio")
+                            if is_evigeo_v2
+                            else last_eadr_stats.get("recovered_pixel_ratio")
+                        ),
+                        "proto_agree_ratio": last_v2_stats.get("proto_agree_ratio") if is_evigeo_v2 else None,
+                        "sgmix_paste_ratio": last_v2_stats.get("sgmix_paste_ratio") if is_evigeo_v2 else None,
+                        "feat_cos_sim": last_v2_stats.get("feat_cos_sim") if is_evigeo_v2 else None,
                         "mean_vacuity": last_eadr_stats.get("mean_vacuity"),
                         "mean_entropy": last_eadr_stats.get("mean_entropy"),
                         "mean_dual_jsd": last_eadr_stats.get("mean_dual_jsd"),
@@ -703,6 +994,7 @@ class SemiSegResearchTrainer:
 
                     global_opt_step += 1
                     accum_loss_val = accum_lx_val = accum_lu_val = accum_le_val = accum_acc_val = 0.0
+                    accum_liou_val = accum_lproto_val = accum_lfeat_val = 0.0
                     step_t0 = time.time()
 
             ep_train_sec = time.time() - ep_t0
@@ -745,7 +1037,7 @@ class SemiSegResearchTrainer:
                         res_ema["iou_class_list"][c_idx],
                     )
                 self.exp_logger.info(
-                    "***** Summary [Ep %03d] ***** >>>> Student mIoU: %.2f%% | EMA mIoU: %.2f%% | "
+                    "***** Summary [Ep %03d] ***** >>>> Student mIoU: %.3f%% | EMA mIoU: %.3f%% | "
                     "EMA Boundary: %s%% | EMA SmallObj: %s%% | ECE: %s%%\n",
                     epoch,
                     s_miou,
@@ -763,6 +1055,10 @@ class SemiSegResearchTrainer:
                 if is_best_ema:
                     best_ema_miou = e_miou
                     best_ema_epoch = epoch
+                    best_ema_boundary_iou = res_ema["boundary_mIoU"]
+                    best_ema_small_obj_miou = res_ema["small_obj_mIoU"]
+                    best_ema_tail_miou = res_ema["tail_mIoU"]
+                    best_ema_ece = res_ema["ece_percent"]
             else:
                 val_sec = 0.0
                 s_miou = best_student_miou
@@ -799,6 +1095,9 @@ class SemiSegResearchTrainer:
                 "loss_sup": round(m_loss_x.avg, 5),
                 "loss_unsup": round(m_loss_u.avg, 5),
                 "loss_evi": round(m_loss_evi.avg, 5),
+                "loss_iou": round(m_loss_iou.avg, 5) if is_evigeo_v2 else 0.0,
+                "loss_proto": round(m_loss_proto.avg, 5) if is_evigeo_v2 else 0.0,
+                "loss_feat": round(m_loss_feat.avg, 5) if is_evigeo_v2 else 0.0,
                 "mask_accept_ratio": round(m_accept.avg, 4),
                 "student_miou": round(s_miou, 3),
                 "ema_miou": round(e_miou, 3),
@@ -811,6 +1110,10 @@ class SemiSegResearchTrainer:
                 "ema_small_obj_miou": res_ema["small_obj_mIoU"],
                 "ema_tail_miou": res_ema["tail_mIoU"],
                 "ema_ece": res_ema["ece_percent"],
+                "best_ema_boundary_iou": best_ema_boundary_iou,
+                "best_ema_small_obj_miou": best_ema_small_obj_miou,
+                "best_ema_tail_miou": best_ema_tail_miou,
+                "best_ema_ece": best_ema_ece,
                 "epoch_time_sec": round(ep_train_sec, 2),
                 "val_time_sec": round(val_sec, 2),
                 "peak_vram_gb": peak_vram,
@@ -838,7 +1141,13 @@ class SemiSegResearchTrainer:
                     is_best_ema=is_best_ema,
                     is_final=(epoch == target_epochs - 1),
                     research_state=self._capture_research_state(),
-                    extra_metrics={"cumulative_gpu_hours": round(cum_gpu_hours, 4)},
+                    extra_metrics={
+                        "cumulative_gpu_hours": round(cum_gpu_hours, 4),
+                        "best_ema_boundary_iou": best_ema_boundary_iou,
+                        "best_ema_small_obj_miou": best_ema_small_obj_miou,
+                        "best_ema_tail_miou": best_ema_tail_miou,
+                        "best_ema_ece": best_ema_ece,
+                    },
                 )
 
         self.exp_logger.close()

@@ -328,3 +328,31 @@ python tools/export_results.py \
 ls -lh "${OUTPUT_ROOT}/final_stage2_publication_artifacts"
 cat "${OUTPUT_ROOT}/final_stage2_publication_artifacts/comparison_table.md"
 ```
+
+
+---
+
+## 18. Cycle-2 Improved Method (`EviGeo-SSL v2` — Experiment `P06` Matched 10% Pilot)
+
+Reuses the existing server virtual environment, Cityscapes dataset, `splits/cityscapes_pilot10/1_16/`, `dinov2_base.pth`, and completed `P01` (`62.488%`) & `P02` (`62.252%`) outputs without overwriting anything!
+
+```bash
+# [LINUX A100 SERVER ONLY — Inside tmux!]
+tmux new -s unimatch_pilot_v2
+export DATA_BASE="/data"
+export PROJECT_DIR="${DATA_BASE}/projects/UniMatch-V2-Research"
+export VENV_DIR="${DATA_BASE}/venvs/unimatch_v2"
+export CITYSCAPES_ROOT="${DATA_BASE}/datasets/cityscapes"
+export PRETRAINED_DIR="${DATA_BASE}/models/unimatch_v2/pretrained"
+export OUTPUT_ROOT="${DATA_BASE}/outputs/unimatch_v2"
+export CUDA_VISIBLE_DEVICES=0
+
+cd "${PROJECT_DIR}"
+git pull origin unimatch-v2-evigeo
+chmod +x scripts/server/*.sh
+source "${VENV_DIR}/bin/activate"
+
+# Runs full pytest suite (v1 + v2), profiles VRAM/speed, tests atomic resume,
+# runs P06 (60/180 epochs, 2,100 steps, seed 2026), and exports P01 vs P02 vs P06 table:
+bash scripts/server/07_run_pilot10_v2.sh
+```

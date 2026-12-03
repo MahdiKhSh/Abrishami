@@ -303,8 +303,9 @@ def load_checkpoint_for_eval(
     missing, unexpected = unwrap_model(model).load_state_dict(cleaned, strict=False)
 
     # Allow ONLY training-only auxiliary head keys to be missing/unexpected when evaluating
-    non_aux_missing = [k for k in missing if not k.startswith("aux_evi_head.")]
-    non_aux_unexpected = [k for k in unexpected if not k.startswith("aux_evi_head.")]
+    aux_prefixes = ("aux_evi_head.", "feat_predictor.")
+    non_aux_missing = [k for k in missing if not k.startswith(aux_prefixes)]
+    non_aux_unexpected = [k for k in unexpected if not k.startswith(aux_prefixes)]
     if non_aux_missing or non_aux_unexpected:
         raise RuntimeError(
             f"Strict checkpoint compatibility check failed for {ckpt_path} ({selected_branch})!\n"

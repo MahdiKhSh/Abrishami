@@ -143,3 +143,40 @@ $$\lambda_u^{\text{eff}} = \begin{cases} 1.0, & \text{if } \cos\phi \ge 0 \\ \ma
 1. **10% Pilot Calibration Variance**: With only `19` labeled images in the Stage 1 pilot (`P02`), rare classes (`train`, `bus`, `motorcycle`) appear in very few labeled crops, which can make auxiliary Dirichlet evidence noisier early in training. **Mitigation**: Warm-up gate (`warmup_epochs: 2`) falls back smoothly toward baseline confidence until EMA class statistics and evidential head stabilize, and `g_evi` uses stop-gradient into `path_1` by default so it cannot distort DPT features on tiny data.
 2. **Sub-Patch Resolution Ceiling**: Without changing `DINOv2`'s `14x14` patch stride or adding a heavy high-resolution CNN stem, `3px`-wide distant poles still face ViT token resolution limits; `PGC` sharpens decoder supervision at `456x456 -> 798x798` without altering inference architecture.
 3. **No Formal Conformal Guarantee Claimed**: Because training batches are non-exchangeable and spatially correlated, `EADR` is presented strictly as an empirically validated distributional reliability estimator rather than a formal finite-sample conformal bound.
+
+
+---
+
+## 5. Cycle-2 Post-Mortem of `EviGeo-SSL` v1 & Fundamental Redesign (`EviGeo-SSL v2` / `ProtoGeo-SSL`)
+
+### 5.1 Forensic Root-Cause Diagnosis of `P02` Pilot Failure (`62.252%` vs. `62.488%` Baseline)
+
+On the matched 10% Cityscapes A100 pilot (`19` labeled, `279` unlabeled, `60/180` epochs, `seed=2026`), `EviGeo-SSL` v1 (`P02`) reduced late-epoch drift (`Final EMA = 61.910%` vs. `61.561%`) and improved `ECE` (`2.7560%` vs. `2.7735%`), **but failed on primary segmentation accuracy (`62.252%` vs. `62.488%`), lagged behind baseline throughout Epochs 3–32, and degraded both Boundary IoU (`36.282%` vs. `36.445%`) and Small-Object mIoU (`67.575%` vs. `67.734%`)**. Mathematical audit of v1 uncovered four compounding suppression defects:
+
+1. **Algebraically Unreachable Vacuity Recovery Floor (`0.000%` Recovery + `~45%` Unsupervised Signal Attenuation)**:
+   In `AuxiliaryDirichletHead`, logits were clamped at `max = 20.0` (`evidence <= 20.0`) with $K = 19$ classes while KL regularization drove the 18 non-target evidences toward $0$. Thus total Dirichlet strength satisfied $S \le 19 + 20 = 39.0$, imposing a **hard mathematical minimum vacuity** of $u_{\text{vac}} = 19 / S \ge \mathbf{0.4872}$. Because `vacuity_recover_max` was set to `0.35`, **`recover1/recover2` was algebraically impossible (`0%` boundary/tail pixels recovered)**! Worse, right after `warmup_epochs = 2` (**Epoch 3 onward**), `strict` rejected valid confident pixels with $u_{\text{vac}} > 0.65$ while `cont = (1 - u_ent)^0.5 * (1 - u_vac)^0.5 * a_dual^0.5` slashed surviving weights to `~0.55`!
+2. **Dual-Stream Blur/Dropout Disagreement Penalty Against Thin Objects & Boundaries**:
+   Because `SafeSemiDataset` applies `GaussianBlur(p=0.5)` independently to `img_u_s1` and `img_u_s2` alongside complementary 50% channel dropout, one stream is blurred (`sigma` up to `2.0px`, smearing 3px poles and edges) while the other is sharp `50%` of the time. Multiplying weights by `a_dual^0.5` systematically **penalized thin objects and boundaries** relative to flat `road`/`sky` interiors.
+3. **CutMix Seam Suppression & Unsupervised-vs-Supervised OHEM Denominator Asymmetry (`17x–69x` Imbalance)**:
+   Suppressing a `7px` band around every CutMix box (`seam_suppress_alpha=0.75`) weakened CutMix's synthetic occlusion-boundary learning. Meanwhile, upstream Cityscapes uses `OHEM(min_kept=200000)` (`15.7%` hardest pixels, `Loss_x ≈ 0.35`) on labeled crops while dividing `Loss_u` by `100%` of pixels (`1,273,608` pixels, `85%+` trivial interiors $\rightarrow$ `Loss_u ≈ 0.02`), so `93%–98%` of gradient norm memorized the 19 labeled images.
+4. **`DecGradProj` Micro-Batch Class-Sampling Interference**:
+   With `batch_size=2`, class-frequency differences between 2 OHEM-mined labeled crops and 2 unlabeled crops frequently produced $\cos(\mathbf{g}_x, \mathbf{g}_u) < 0$ on `output_conv[2]` even when both gradients were beneficial, throttling `Loss_u` down by an additional `0.5x–0.8x`.
+
+---
+
+### 5.2 `EviGeo-SSL v2` (`method_variant: evigeo_v2`) — Four Synergistic, Zero-Inference-Cost Innovations
+
+All v1 code, configs (`p02–p05`, `f02–f05`), and checkpoints remain preserved intact. `EviGeo-SSL v2` (`p06` / `f06`) introduces four cohesive mechanisms (`0` extra ViT passes, `0` inference parameters, `0%` inference latency overhead):
+
+1. **`DPR` — Dual-Space Prototype Reliability, Zero-Suppression Recovery & De-Biased Boundary Distillation** (`evigeo/methods/prototype_reliability.py`):
+   - Maintains L2-normalized class prototypes $\mathbf{M} \in \mathbb{S}^{D-1}$ ($K=19, D=128$) directly in DPT's high-resolution (`456 x 456`) `path_1` feature space, anchored by ground-truth labeled features via a spherical cosine margin loss ($\mathcal{L}_{\text{proto}}^x$, $\tau_p = 0.10$) to prevent 19-image decoder overfitting.
+   - **Strict Zero-Suppression Invariant**: Retains full weight **`1.0`** on confident pixels ($c^w \ge 0.95$) throughout early/mid training while **recovering** `[0.68–0.80, 0.95)` boundary, small-object, and tail-class pixels (`w in [0.55, 1.0]`) verified by unit-sphere prototype agreement (which has zero majority-class norm/bias skew!).
+   - **De-Biased Soft Boundary Targets**: Selectively supervises uncertain/boundary pixels with temperature-sharpened convex classifier-prototype distributions $\mathbf{q}^w \propto ((1-\beta)\mathbf{p}^w + \beta\mathbf{s}_{\text{proto}}^w)^{1/T}$ ($\beta=0.25, T=0.50$), rescuing thin `pole`/`traffic light`/`rider` edges from `building`/`road` bias erosion.
+2. **`SGMix` — Structure-Grounded Cross-Stream Rare & Small-Object Mixing** (`evigeo/methods/structure_mix.py`):
+   - Using **strictly permitted labeled crops `(img_x, mask_x)`** already loaded in the micro-batch (zero unlabeled GT!), extracts exact 1-pixel human-annotated masks of small/thin and rare classes (`pole, traffic light, traffic sign, person, rider, motorcycle, bicycle, wall, fence, terrain, truck, bus, train`) prioritized by online inverse teacher frequency.
+   - Applies fast GPU-vectorized strong photometric + blur augmentation to `img_x` before compositing onto Stream 2 (`img_u_s2`), exposing crisp 1-pixel ground-truth silhouettes of rare/small classes to all `279` / `2,789` diverse unlabeled street contexts **and** Complementary Channel Dropout (`comp_drop=True`) while keeping Stream 1 (`img_u_s1`) as pure unlabeled CutMix.
+3. **`HR-FeatDistill` — High-Resolution (`456x456`) Boundary-Focused Asymmetric Feature Self-Distillation** (`evigeo/methods/feature_distillation.py`):
+   - Adds a zero-initialized residual bottleneck predictor (`0.017M` training-only params, exact identity at Step 0, discarded at test time) aligning perturbed student `path_1` features (`456 x 456`) to CutMix-aligned clean EMA teacher `path_1` features with `2.5x` weight on boundaries and high-entropy small structures—zero false-positive class-label risk!
+4. **`MAB-Loss` — Metric-Aligned Soft-IoU & Double-Verified Bounded Hard Consistency** (`evigeo/losses/metric_aligned_loss.py`):
+   - **Present-Class Differentiable Soft-IoU ($\mathcal{L}_{\text{mIoU}}^x$)**: Directly optimizes the non-decomposable Cityscapes Jaccard metric via `scatter_add` (`0` one-hot memory overhead), giving small classes (`traffic light`, `pole`, `rider`) equal `1/|C|` metric gradient while penalizing false positives and false negatives symmetrically.
+   - **Double-Verified Unsupervised Hard-Pixel Consistency**: Blends global consistency with OHEM-matched (`min_kept=200000`, `thresh=-ln(0.7)`) hard-pixel mining restricted strictly to **double-verified** (classifier + prototype or `SGMix` GT) pixels with `CE <= 3.5`, closing Cityscapes' `17x–69x` `Loss_x / Loss_u` OHEM denominator gap without memorizing outlier pseudo-label noise, while keeping `DecGradProj` strictly passive (`monitor_only: true`).

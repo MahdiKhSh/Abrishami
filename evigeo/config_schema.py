@@ -87,7 +87,7 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     },
     # Research switches: ALL disabled by default so baseline configs stay 100% pure
     "research": {
-        "method_variant": "baseline",  # "baseline" | "evigeo"
+        "method_variant": "baseline",  # "baseline" | "evigeo" | "evigeo_v2"
         "uses_external_pretrained_model": False,
         "eadr": {
             "enabled": False,
@@ -138,6 +138,59 @@ DEFAULT_CONFIG: Dict[str, Any] = {
             "enabled": False,
             "slow_ema_decay": 0.9992,
             "disagreement_penalty": 0.3,
+        },
+        # EviGeo-SSL v2 (ProtoGeo-SSL) modular configurations
+        "dpr": {
+            "enabled": False,
+            "proto_temp": 0.10,
+            "labeled_proto_momentum": 0.98,
+            "teacher_proto_momentum": 0.995,
+            "teacher_proto_conf_min": 0.97,
+            "min_labeled_px": 4,
+            "min_teacher_px": 16,
+            "sup_proto_weight": 0.10,
+            "tau_base": 0.95,
+            "tau_recover_base": 0.80,
+            "tau_min": 0.68,
+            "class_gamma": 0.35,
+            "ema_class_momentum": 0.99,
+            "min_recover_weight": 0.55,
+            "warmup_epochs": 2,
+            "contradiction_temper_epoch": 15,
+            "contradiction_proto_prob_max": 0.15,
+            "contradiction_weight": 0.65,
+            "use_debiased_soft_targets": True,
+            "proto_blend_beta": 0.25,
+            "sharpen_temp": 0.50,
+        },
+        "sgmix": {
+            "enabled": False,
+            "mix_prob": 0.65,
+            "max_classes_per_sample": 4,
+            "min_class_pixels": 64,
+            "max_paste_fraction": 0.38,
+            "freq_power": 0.50,
+            "photometric_match": True,
+            "target_classes": [3, 4, 5, 6, 7, 9, 11, 12, 14, 15, 16, 17, 18],
+        },
+        "hr_feat_distill": {
+            "enabled": False,
+            "predictor_hidden_dim": 64,
+            "loss_weight": 0.15,
+            "boundary_focus": 1.50,
+            "seam_margin": 0.02,
+            "warmup_epochs": 2,
+        },
+        "mab_loss": {
+            "enabled": False,
+            "sup_soft_iou_weight": 0.25,
+            "sup_iou_min_pixels": 32,
+            "unsup_hard_blend": 0.30,
+            "unsup_hard_thresh_ce": 0.3567,
+            "unsup_min_kept": 200000,
+            "unsup_ref_pixels": 1273608,
+            "unsup_max_ce_cap": 3.50,
+            "hard_warmup_epochs": 2,
         },
     },
 }
@@ -250,7 +303,7 @@ def validate_config(cfg: Dict[str, Any]) -> None:
         raise ValueError(f"conf_thresh must be in [0, 1], got {cfg['conf_thresh']}")
 
     variant = cfg["research"]["method_variant"]
-    if variant not in ("baseline", "evigeo"):
+    if variant not in ("baseline", "evigeo", "evigeo_v2"):
         raise ValueError(f"Unknown research.method_variant='{variant}'")
 
     if variant == "baseline":
@@ -261,10 +314,15 @@ def validate_config(cfg: Dict[str, Any]) -> None:
             cfg["research"]["grad_harmonizer"]["monitor_only"]
         )
         ta_on = bool(cfg["research"]["temporal_anchor"]["enabled"])
-        if any([eadr_on, pgc_on, gh_on, ta_on]):
+        dpr_on = bool(cfg["research"]["dpr"]["enabled"])
+        sgmix_on = bool(cfg["research"]["sgmix"]["enabled"])
+        fd_on = bool(cfg["research"]["hr_feat_distill"]["enabled"])
+        mab_on = bool(cfg["research"]["mab_loss"]["enabled"])
+        if any([eadr_on, pgc_on, gh_on, ta_on, dpr_on, sgmix_on, fd_on, mab_on]):
             raise ValueError(
                 "Configuration mismatch: research.method_variant='baseline' cannot enable active "
-                "research modules (eadr/pgc/grad_harmonizer/temporal_anchor). Set method_variant='evigeo'."
+                "research modules (eadr/pgc/grad_harmonizer/temporal_anchor/dpr/sgmix/hr_feat_distill/mab_loss). "
+                "Set method_variant='evigeo' or 'evigeo_v2'."
             )
 
 

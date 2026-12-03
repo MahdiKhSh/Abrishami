@@ -46,6 +46,7 @@ def main() -> None:
     use_bf16 = bool(cfg["amp"]["enabled"]) and str(cfg["amp"]["dtype"]).lower() in ("bf16", "bfloat16")
     amp_dtype = torch.bfloat16 if use_bf16 else torch.float32
     need_evi = bool(model.aux_evi_head is not None)
+    need_fpred = bool(model.feat_predictor is not None)
 
     torch.cuda.reset_peak_memory_stats(device)
     model.train()
@@ -68,8 +69,18 @@ def main() -> None:
             else:
                 p_l = model(x_l)
                 evi_term = 0.0
-            p_u = model(x_s, comp_drop=True)
-            loss = torch.nn.functional.cross_entropy(p_l.float(), y_l) + torch.nn.functional.cross_entropy(p_u.float(), y_u) + evi_term
+            if need_fpred:
+                p_u, _f_u, pf_u = model(x_s, comp_drop=True, return_feat=True, return_pred_feat=True)
+                fpred_term = (pf_u.float().mean()) * 0.01 if pf_u is not None else 0.0
+            else:
+                p_u = model(x_s, comp_drop=True)
+                fpred_term = 0.0
+            loss = (
+                torch.nn.functional.cross_entropy(p_l.float(), y_l)
+                + torch.nn.functional.cross_entropy(p_u.float(), y_u)
+                + evi_term
+                + fpred_term
+            )
         loss.backward()
         optimizer.step()
 
