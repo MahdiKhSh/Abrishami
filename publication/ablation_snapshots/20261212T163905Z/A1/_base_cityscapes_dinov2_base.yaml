@@ -1,0 +1,60 @@
+# Shared single-A100 DDP-equivalent base configuration for Cityscapes + DINOv2-Base
+# NOTE: All research components are strictly disabled here (`method_variant: baseline`).
+dataset: cityscapes
+data_root: "${CITYSCAPES_ROOT:-/data/datasets/cityscapes}"
+nclass: 19
+ignore_index: 255
+crop_size: 798
+val_id_path: splits/cityscapes/val.txt
+
+model: dpt
+backbone: dinov2_base
+pretrained_backbone_path: "${PRETRAINED_DIR:-/data/models/unimatch_v2/pretrained}/dinov2_base.pth"
+lock_backbone: false
+freeze_unused_mask_token: true
+comp_drop_mode: independent_bernoulli
+comp_drop_prob: 0.5
+
+epochs: 180
+schedule_epochs: 180
+batch_size: 2               # Micro-batch per step (matches official per-GPU batch=2)
+grad_accum_steps: 4         # 2 x 4 = 8 labeled + 8 unlabeled global batch on 1x A100-80GB
+virtual_ddp_world_size: 4   # Preserves exact 4-GPU DistributedSampler step count
+num_workers: 4
+persistent_workers: true
+pin_memory: true
+
+lr: 0.000005
+lr_multi: 40.0
+weight_decay: 0.01
+poly_power: 0.9
+ema_decay_cap: 0.996
+conf_thresh: 0.95
+unlabeled_loss_weight: 1.0
+
+criterion:
+  name: OHEM
+  kwargs:
+    ignore_index: 255
+    thresh: 0.7
+    min_kept: 200000
+    scale_min_kept_by_batch: true
+    ref_pixels: 1273608
+
+amp:
+  enabled: true
+  dtype: bfloat16
+  fp32_loss_and_ema: true
+
+eval:
+  eval_mode: sliding_window
+  eval_every_epochs: 1
+  multiplier: 14
+  compute_boundary_iou: true
+  boundary_dilation_px: 3
+  compute_calibration: true
+  ece_bins: 15
+
+research:
+  method_variant: baseline
+  uses_external_pretrained_model: false

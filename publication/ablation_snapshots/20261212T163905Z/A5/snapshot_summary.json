@@ -1,0 +1,19 @@
+{
+  "experiment": "A5",
+  "method": "Without SGMix and HR-FeatDistill",
+  "status": "IN_PROGRESS",
+  "seed": 2026,
+  "epochs_completed": 45,
+  "optimizer_steps": 15705,
+  "best_ema_miou": 84.231,
+  "best_ema_epoch": 45,
+  "best_student_miou": 83.939,
+  "latest_ema_miou": 84.231,
+  "boundary_iou_at_best": 53.183,
+  "small_object_miou_at_best": 78.053,
+  "ece_at_best": 1.4621,
+  "peak_vram_gb": 13.052,
+  "recorded_hours": 9.0374,
+  "delta_vs_paper_pp": 0.631,
+  "delta_vs_f10_pp": -0.164
+}
