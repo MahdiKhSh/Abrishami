@@ -1,0 +1,245 @@
+<?xml version="1.0" encoding="utf-8" standalone="no"?>
+<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN"
+  "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">
+<svg xmlns:xlink="http://www.w3.org/1999/xlink" width="572.4pt" height="125.28pt" viewBox="0 0 572.4 125.28" xmlns="http://www.w3.org/2000/svg" version="1.1">
+ <metadata>
+  <rdf:RDF xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:cc="http://creativecommons.org/ns#" xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+   <cc:Work>
+    <dc:type rdf:resource="http://purl.org/dc/dcmitype/StillImage"/>
+    <dc:date>2026-12-15T07:55:26.624643</dc:date>
+    <dc:format>image/svg+xml</dc:format>
+    <dc:creator>
+     <cc:Agent>
+      <dc:title>Matplotlib v3.10.9, https://matplotlib.org/</dc:title>
+     </cc:Agent>
+    </dc:creator>
+   </cc:Work>
+  </rdf:RDF>
+ </metadata>
+ <defs>
+  <style type="text/css">*{stroke-linejoin: round; stroke-linecap: butt}</style>
+ </defs>
+ <g id="figure_1">
+  <g id="patch_1">
+   <path d="M 0 125.28 
+L 572.4 125.28 
+L 572.4 0 
+L 0 0 
+z
+" style="fill: #ffffff"/>
+  </g>
+  <g id="axes_1">
+   <g id="legend_1">
+    <g id="patch_2">
+     <path d="M 82.238906 45.307969 
+L 100.238906 45.307969 
+L 100.238906 39.007969 
+L 82.238906 39.007969 
+z
+" style="fill: #804080; stroke: #804080; stroke-linejoin: miter"/>
+    </g>
+    <g id="text_1">
+     <text style="font-size: 9px; font-family: 'DejaVu Sans'; text-anchor: start" x="107.438906" y="45.307969" transform="rotate(-0 107.438906 45.307969)">road</text>
+    </g>
+    <g id="patch_3">
+     <path d="M 82.238906 58.518281 
+L 100.238906 58.518281 
+L 100.238906 52.218281 
+L 82.238906 52.218281 
+z
+" style="fill: #f423e8; stroke: #f423e8; stroke-linejoin: miter"/>
+    </g>
+    <g id="text_2">
+     <text style="font-size: 9px; font-family: 'DejaVu Sans'; text-anchor: start" x="107.438906" y="58.518281" transform="rotate(-0 107.438906 58.518281)">sidewalk</text>
+    </g>
+    <g id="patch_4">
+     <path d="M 82.238906 71.728594 
+L 100.238906 71.728594 
+L 100.238906 65.428594 
+L 82.238906 65.428594 
+z
+" style="fill: #464646; stroke: #464646; stroke-linejoin: miter"/>
+    </g>
+    <g id="text_3">
+     <text style="font-size: 9px; font-family: 'DejaVu Sans'; text-anchor: start" x="107.438906" y="71.728594" transform="rotate(-0 107.438906 71.728594)">building</text>
+    </g>
+    <g id="patch_5">
+     <path d="M 82.238906 84.938906 
+L 100.238906 84.938906 
+L 100.238906 78.638906 
+L 82.238906 78.638906 
+z
+" style="fill: #66669c; stroke: #66669c; stroke-linejoin: miter"/>
+    </g>
+    <g id="text_4">
+     <text style="font-size: 9px; font-family: 'DejaVu Sans'; text-anchor: start" x="107.438906" y="84.938906" transform="rotate(-0 107.438906 84.938906)">wall</text>
+    </g>
+    <g id="patch_6">
+     <path d="M 164.466563 45.307969 
+L 182.466563 45.307969 
+L 182.466563 39.007969 
+L 164.466563 39.007969 
+z
+" style="fill: #be9999; stroke: #be9999; stroke-linejoin: miter"/>
+    </g>
+    <g id="text_5">
+     <text style="font-size: 9px; font-family: 'DejaVu Sans'; text-anchor: start" x="189.666562" y="45.307969" transform="rotate(-0 189.666562 45.307969)">fence</text>
+    </g>
+    <g id="patch_7">
+     <path d="M 164.466563 58.518281 
+L 182.466563 58.518281 
+L 182.466563 52.218281 
+L 164.466563 52.218281 
+z
+" style="fill: #999999; stroke: #999999; stroke-linejoin: miter"/>
+    </g>
+    <g id="text_6">
+     <text style="font-size: 9px; font-family: 'DejaVu Sans'; text-anchor: start" x="189.666562" y="58.518281" transform="rotate(-0 189.666562 58.518281)">pole</text>
+    </g>
+    <g id="patch_8">
+     <path d="M 164.466563 71.728594 
+L 182.466563 71.728594 
+L 182.466563 65.428594 
+L 164.466563 65.428594 
+z
+" style="fill: #faaa1e; stroke: #faaa1e; stroke-linejoin: miter"/>
+    </g>
+    <g id="text_7">
+     <text style="font-size: 9px; font-family: 'DejaVu Sans'; text-anchor: start" x="189.666562" y="71.728594" transform="rotate(-0 189.666562 71.728594)">traffic light</text>
+    </g>
+    <g id="patch_9">
+     <path d="M 164.466563 84.938906 
+L 182.466563 84.938906 
+L 182.466563 78.638906 
+L 164.466563 78.638906 
+z
+" style="fill: #dcdc00; stroke: #dcdc00; stroke-linejoin: miter"/>
+    </g>
+    <g id="text_8">
+     <text style="font-size: 9px; font-family: 'DejaVu Sans'; text-anchor: start" x="189.666562" y="84.938906" transform="rotate(-0 189.666562 84.938906)">traffic sign</text>
+    </g>
+    <g id="patch_10">
+     <path d="M 257.002031 45.307969 
+L 275.002031 45.307969 
+L 275.002031 39.007969 
+L 257.002031 39.007969 
+z
+" style="fill: #6b8e23; stroke: #6b8e23; stroke-linejoin: miter"/>
+    </g>
+    <g id="text_9">
+     <text style="font-size: 9px; font-family: 'DejaVu Sans'; text-anchor: start" x="282.202031" y="45.307969" transform="rotate(-0 282.202031 45.307969)">vegetation</text>
+    </g>
+    <g id="patch_11">
+     <path d="M 257.002031 58.518281 
+L 275.002031 58.518281 
+L 275.002031 52.218281 
+L 257.002031 52.218281 
+z
+" style="fill: #98fb98; stroke: #98fb98; stroke-linejoin: miter"/>
+    </g>
+    <g id="text_10">
+     <text style="font-size: 9px; font-family: 'DejaVu Sans'; text-anchor: start" x="282.202031" y="58.518281" transform="rotate(-0 282.202031 58.518281)">terrain</text>
+    </g>
+    <g id="patch_12">
+     <path d="M 257.002031 71.728594 
+L 275.002031 71.728594 
+L 275.002031 65.428594 
+L 257.002031 65.428594 
+z
+" style="fill: #4682b4; stroke: #4682b4; stroke-linejoin: miter"/>
+    </g>
+    <g id="text_11">
+     <text style="font-size: 9px; font-family: 'DejaVu Sans'; text-anchor: start" x="282.202031" y="71.728594" transform="rotate(-0 282.202031 71.728594)">sky</text>
+    </g>
+    <g id="patch_13">
+     <path d="M 257.002031 84.938906 
+L 275.002031 84.938906 
+L 275.002031 78.638906 
+L 257.002031 78.638906 
+z
+" style="fill: #dc143c; stroke: #dc143c; stroke-linejoin: miter"/>
+    </g>
+    <g id="text_12">
+     <text style="font-size: 9px; font-family: 'DejaVu Sans'; text-anchor: start" x="282.202031" y="84.938906" transform="rotate(-0 282.202031 84.938906)">person</text>
+    </g>
+    <g id="patch_14">
+     <path d="M 348.600937 45.307969 
+L 366.600937 45.307969 
+L 366.600937 39.007969 
+L 348.600937 39.007969 
+z
+" style="fill: #ff0000; stroke: #ff0000; stroke-linejoin: miter"/>
+    </g>
+    <g id="text_13">
+     <text style="font-size: 9px; font-family: 'DejaVu Sans'; text-anchor: start" x="373.800937" y="45.307969" transform="rotate(-0 373.800937 45.307969)">rider</text>
+    </g>
+    <g id="patch_15">
+     <path d="M 348.600937 58.518281 
+L 366.600937 58.518281 
+L 366.600937 52.218281 
+L 348.600937 52.218281 
+z
+" style="fill: #00008e; stroke: #00008e; stroke-linejoin: miter"/>
+    </g>
+    <g id="text_14">
+     <text style="font-size: 9px; font-family: 'DejaVu Sans'; text-anchor: start" x="373.800937" y="58.518281" transform="rotate(-0 373.800937 58.518281)">car</text>
+    </g>
+    <g id="patch_16">
+     <path d="M 348.600937 71.728594 
+L 366.600937 71.728594 
+L 366.600937 65.428594 
+L 348.600937 65.428594 
+z
+" style="fill: #000046; stroke: #000046; stroke-linejoin: miter"/>
+    </g>
+    <g id="text_15">
+     <text style="font-size: 9px; font-family: 'DejaVu Sans'; text-anchor: start" x="373.800937" y="71.728594" transform="rotate(-0 373.800937 71.728594)">truck</text>
+    </g>
+    <g id="patch_17">
+     <path d="M 348.600937 84.938906 
+L 366.600937 84.938906 
+L 366.600937 78.638906 
+L 348.600937 78.638906 
+z
+" style="fill: #003c64; stroke: #003c64; stroke-linejoin: miter"/>
+    </g>
+    <g id="text_16">
+     <text style="font-size: 9px; font-family: 'DejaVu Sans'; text-anchor: start" x="373.800937" y="84.938906" transform="rotate(-0 373.800937 84.938906)">bus</text>
+    </g>
+    <g id="patch_18">
+     <path d="M 414.892969 45.307969 
+L 432.892969 45.307969 
+L 432.892969 39.007969 
+L 414.892969 39.007969 
+z
+" style="fill: #005064; stroke: #005064; stroke-linejoin: miter"/>
+    </g>
+    <g id="text_17">
+     <text style="font-size: 9px; font-family: 'DejaVu Sans'; text-anchor: start" x="440.092969" y="45.307969" transform="rotate(-0 440.092969 45.307969)">train</text>
+    </g>
+    <g id="patch_19">
+     <path d="M 414.892969 58.518281 
+L 432.892969 58.518281 
+L 432.892969 52.218281 
+L 414.892969 52.218281 
+z
+" style="fill: #0000e6; stroke: #0000e6; stroke-linejoin: miter"/>
+    </g>
+    <g id="text_18">
+     <text style="font-size: 9px; font-family: 'DejaVu Sans'; text-anchor: start" x="440.092969" y="58.518281" transform="rotate(-0 440.092969 58.518281)">motorcycle</text>
+    </g>
+    <g id="patch_20">
+     <path d="M 414.892969 71.728594 
+L 432.892969 71.728594 
+L 432.892969 65.428594 
+L 414.892969 65.428594 
+z
+" style="fill: #770b20; stroke: #770b20; stroke-linejoin: miter"/>
+    </g>
+    <g id="text_19">
+     <text style="font-size: 9px; font-family: 'DejaVu Sans'; text-anchor: start" x="440.092969" y="71.728594" transform="rotate(-0 440.092969 71.728594)">bicycle</text>
+    </g>
+   </g>
+  </g>
+ </g>
+</svg>

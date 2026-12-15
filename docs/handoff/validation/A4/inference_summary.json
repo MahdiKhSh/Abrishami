@@ -1,0 +1,12 @@
+{
+  "model": "A4",
+  "images": 500,
+  "miou": 84.52168347172697,
+  "pixel_accuracy": 97.07048026709867,
+  "ece": 1.4452617935628203,
+  "checkpoint": "/data/outputs/unimatch_v2/A4_full_no_featdistill_v2_1_s2026/best_ema.pth",
+  "checkpoint_state_key": "model_ema",
+  "crop": 798,
+  "stride": 532,
+  "protocol": "Native RGB resolution; ImageNet normalization; BF16 tile inference; FP32 overlapping softmax average; GT train IDs; independent visualization protocol (not necessarily identical to training evaluator)."
+}

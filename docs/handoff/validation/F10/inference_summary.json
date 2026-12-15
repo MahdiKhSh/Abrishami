@@ -1,0 +1,12 @@
+{
+  "model": "F10",
+  "images": 500,
+  "miou": 84.39489511428782,
+  "pixel_accuracy": 97.04579381819181,
+  "ece": 1.5737639358582192,
+  "checkpoint": "/data/outputs/unimatch_v2/F10_full_evigeo_v2_1_stabilized_dinov2_base_1_16_s2026/best_ema.pth",
+  "checkpoint_state_key": "model_ema",
+  "crop": 798,
+  "stride": 532,
+  "protocol": "Native RGB resolution; ImageNet normalization; BF16 tile inference; FP32 overlapping softmax average; GT train IDs; independent visualization protocol (not necessarily identical to training evaluator)."
+}

@@ -1,0 +1,12 @@
+{
+  "model": "Baseline",
+  "images": 500,
+  "miou": 83.51650531811904,
+  "pixel_accuracy": 96.87198762471267,
+  "ece": 1.8981114673025004,
+  "checkpoint": "/data/models/unimatch_v2/official_checkpoints/cityscapes_unimatch_v2_1_16labels_dinov2_base.pth",
+  "checkpoint_state_key": "<root>",
+  "crop": 798,
+  "stride": 532,
+  "protocol": "Native RGB resolution; ImageNet normalization; BF16 tile inference; FP32 overlapping softmax average; GT train IDs; independent visualization protocol (not necessarily identical to training evaluator)."
+}
