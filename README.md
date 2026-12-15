@@ -291,5 +291,3 @@ The portable plotting entry point automatically uses the final snapshot's epoch 
 - Original upstream method and implementation: [UniMatch V2](https://github.com/LiheYoung/UniMatch-V2). Pretrained backbone: [DINOv2](https://github.com/facebookresearch/dinov2). Dataset: [Cityscapes](https://www.cityscapes-dataset.com/). Respect their respective licenses and dataset conditions; existing license files are retained.
 - The original upstream documentation is preserved in [docs/handoff/UPSTREAM_README.md](docs/handoff/UPSTREAM_README.md). No fabricated publication DOI or acceptance status is assigned to ProtoSMet-SSL.
 - Training-code provenance: `d62e2553824335389d6456e9770065d878a2935c` (lazy-import fix present during full training). Final results snapshot commit: `2471a90d81c8e269f7073d6ebc37491496b4304e`. See snapshot `provenance.json` and SHA256 manifests for split/checkpoint integrity.
-
-**Research project: ProtoSMet-SSL — Mahdi Khori Shandiz.**
