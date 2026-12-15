@@ -1,0 +1,19 @@
+{
+  "experiment": "A3",
+  "method": "Without SGMix",
+  "status": "COMPLETED",
+  "seed": 2026,
+  "epochs_completed": 180,
+  "optimizer_steps": 62820,
+  "best_ema_miou": 84.29,
+  "best_ema_epoch": 50,
+  "best_student_miou": 83.964,
+  "latest_ema_miou": 83.646,
+  "boundary_iou_at_best": 53.208,
+  "small_object_miou_at_best": 77.976,
+  "ece_at_best": 1.4895,
+  "peak_vram_gb": 14.556,
+  "recorded_hours": 37.3191,
+  "delta_vs_paper_pp": 0.69,
+  "delta_vs_f10_pp": -0.105
+}

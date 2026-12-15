@@ -1,0 +1,7 @@
+experiment,method,status,seed,epochs_completed,optimizer_steps,best_ema_miou,best_ema_epoch,best_student_miou,latest_ema_miou,boundary_iou_at_best,small_object_miou_at_best,ece_at_best,peak_vram_gb,recorded_hours,delta_vs_paper_pp,delta_vs_f10_pp
+F10,Full EviGeo-SSL v2.1,COMPLETED,2026,180,62820,84.395,57,84.186,83.671,53.558,78.062,1.5737,14.574,37.541,0.795,0.0
+A1,Without DPR,COMPLETED,2026,180,62820,84.24,78,84.011,83.449,53.416,78.275,1.6925,14.264,35.6348,0.64,-0.155
+A2,Without MAB-Loss,COMPLETED,2026,180,62820,84.191,59,83.939,83.573,52.827,77.892,1.49,14.374,36.3843,0.591,-0.204
+A3,Without SGMix,COMPLETED,2026,180,62820,84.29,50,83.964,83.646,53.208,77.976,1.4895,14.556,37.3191,0.69,-0.105
+A4,Without HR-FeatDistill,COMPLETED,2026,180,62820,84.522,49,84.246,83.982,53.447,78.344,1.4453,13.06,35.056,0.922,0.127
+A5,Without SGMix and HR-FeatDistill,COMPLETED,2026,180,62820,84.438,66,84.155,83.883,53.469,78.439,1.6457,13.053,36.0424,0.838,0.043
