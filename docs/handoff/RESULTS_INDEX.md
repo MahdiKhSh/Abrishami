@@ -1,4 +1,4 @@
-# Results and downloadable artifacts
+# ProtoSMet-SSL — Results and Downloadable Artifacts
 
 ## Recorded results (all completed)
 
@@ -10,7 +10,7 @@
 | A1 | [CSV](../../publication/ablation_snapshots/20261215T071933Z/A1/metrics_epoch.csv) | [JSON](../../publication/ablation_snapshots/20261215T071933Z/A1/summary.json) | [YAML](../../publication/ablation_snapshots/20261215T071933Z/A1/experiment.yaml) |
 | A2 | [CSV](../../publication/ablation_snapshots/20261215T071933Z/A2/metrics_epoch.csv) | [JSON](../../publication/ablation_snapshots/20261215T071933Z/A2/summary.json) | [YAML](../../publication/ablation_snapshots/20261215T071933Z/A2/experiment.yaml) |
 | A3 | [CSV](../../publication/ablation_snapshots/20261215T071933Z/A3/metrics_epoch.csv) | [JSON](../../publication/ablation_snapshots/20261215T071933Z/A3/summary.json) | [YAML](../../publication/ablation_snapshots/20261215T071933Z/A3/experiment.yaml) |
-| A4 | [CSV](../../publication/ablation_snapshots/20261215T071933Z/A4/metrics_epoch.csv) | [JSON](../../publication/ablation_snapshots/20261215T071933Z/A4/summary.json) | [YAML](../../publication/ablation_snapshots/20261215T071933Z/A4/experiment.yaml) |
+| **ProtoSMet-SSL (Ours / A4)** | [CSV](../../publication/ablation_snapshots/20261215T071933Z/A4/metrics_epoch.csv) | [JSON](../../publication/ablation_snapshots/20261215T071933Z/A4/summary.json) | [YAML](../../publication/ablation_snapshots/20261215T071933Z/A4/experiment.yaml) |
 | A5 | [CSV](../../publication/ablation_snapshots/20261215T071933Z/A5/metrics_epoch.csv) | [JSON](../../publication/ablation_snapshots/20261215T071933Z/A5/summary.json) | [YAML](../../publication/ablation_snapshots/20261215T071933Z/A5/experiment.yaml) |
 
 ## Independent validation results
@@ -24,10 +24,12 @@ Only models with a completed 500-image inference summary are listed. This sectio
 | A1 | 84.240011 | 96.994749 | 1.692528 | [Summary](validation/A1/inference_summary.json) · [Class IoU](validation/A1/per_class.csv) · [Image scores](validation/A1/per_image.csv) · [Calibration](validation/A1/calibration.csv) · [Confusion](validation/A1/confusion.npy) |
 | A2 | 84.191770 | 97.031150 | 1.489969 | [Summary](validation/A2/inference_summary.json) · [Class IoU](validation/A2/per_class.csv) · [Image scores](validation/A2/per_image.csv) · [Calibration](validation/A2/calibration.csv) · [Confusion](validation/A2/confusion.npy) |
 | A3 | 84.289344 | 97.024164 | 1.489478 | [Summary](validation/A3/inference_summary.json) · [Class IoU](validation/A3/per_class.csv) · [Image scores](validation/A3/per_image.csv) · [Calibration](validation/A3/calibration.csv) · [Confusion](validation/A3/confusion.npy) |
-| A4 | 84.521683 | 97.070480 | 1.445262 | [Summary](validation/A4/inference_summary.json) · [Class IoU](validation/A4/per_class.csv) · [Image scores](validation/A4/per_image.csv) · [Calibration](validation/A4/calibration.csv) · [Confusion](validation/A4/confusion.npy) |
+| **ProtoSMet-SSL (Ours / A4)** | 84.521683 | 97.070480 | 1.445262 | [Summary](validation/A4/inference_summary.json) · [Class IoU](validation/A4/per_class.csv) · [Image scores](validation/A4/per_image.csv) · [Calibration](validation/A4/calibration.csv) · [Confusion](validation/A4/confusion.npy) |
 | A5 | 84.438299 | 96.974405 | 1.645711 | [Summary](validation/A5/inference_summary.json) · [Class IoU](validation/A5/per_class.csv) · [Image scores](validation/A5/per_image.csv) · [Calibration](validation/A5/calibration.csv) · [Confusion](validation/A5/confusion.npy) |
 
 ## Figures
+
+A4 denotes the selected ProtoSMet-SSL model. Historical experiment identifiers are preserved.
 
 Vector formats are available where generated. Raw Cityscapes images and ground truth are excluded.
 

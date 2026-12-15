@@ -26,7 +26,15 @@ LABEL_IDS=[7,8,11,12,13,17,19,20,21,22,23,24,25,26,27,28,31,32,33]
 COLORS={'F10':'#4477AA','A1':'#66CCEE','A2':'#228833','A3':'#CCBB44','A4':'#AA3377','A5':'#EE6677','Baseline':'#555555'}
 plt.rcParams.update({'font.family':'DejaVu Sans','font.size':10,'axes.spines.top':False,'axes.spines.right':False,'pdf.fonttype':42,'svg.fonttype':'none','figure.dpi':130,'savefig.dpi':300})
 
+def display_name(key):
+    return "A4 (Ours)" if key == "A4" else key
+
 def savefig(fig, name, dest=None):
+    fig.suptitle(
+        "ProtoSMet-SSL | A4 (Ours)",
+        fontsize=11,
+        fontweight="medium"
+    )
     dest=dest or DEST/'figures'; dest.mkdir(parents=True,exist_ok=True)
     for ext in ('pdf','svg','png'):
         fig.savefig(dest/f'{name}.{ext}',bbox_inches='tight',dpi=300)
@@ -66,7 +74,7 @@ def recorded():
     for key,title,scale in [('ema_miou','EMA mIoU (%)','linear'),('student_miou','Student mIoU (%)','linear'),('loss_total','Recorded training loss','log'),('mask_accept_ratio','Pseudo-label acceptance ratio','linear'),('ema_boundary_iou','Boundary IoU (%)','linear'),('ema_small_obj_miou','Small-object mIoU (%)','linear'),('ema_ece','ECE (%)','linear'),('grad_norm_pre_median','Median gradient norm before clipping','log'),('grad_norm_post_median','Median gradient norm after clipping','log'),('grad_norm_pre_max','Maximum gradient norm before clipping','log'),('grad_norm_post_max','Maximum gradient norm after clipping','log')]:
         fig,ax=plt.subplots(figsize=(7.4,4.2))
         for k,rs in curves.items():
-            ax.plot([int(r['epoch'])+1 for r in rs],[float(r[key]) for r in rs],label=k,color=COLORS[k],lw=2 if k=='A4' else 1.1,alpha=.95)
+            ax.plot([int(r['epoch'])+1 for r in rs],[float(r[key]) for r in rs],label=display_name(k),color=COLORS[k],lw=2 if k=='A4' else 1.1,alpha=.95)
         if key=='ema_miou': ax.axhline(83.6,color='0.35',ls='--',lw=1,label='Paper reference (83.60)')
         ax.set(xlabel='Epoch (1-based)',ylabel=title,yscale=scale); ax.grid(alpha=.18); ax.legend(ncol=3,fontsize=8,frameon=False)
         if key=='loss_total': ax.set_title('Objectives differ across ablations; not a common loss scale',fontsize=9)
@@ -74,14 +82,14 @@ def recorded():
     for key,label in [('best_ema','Best EMA mIoU (%)'),('final_ema','Final EMA mIoU (%)'),('boundary_at_best','Boundary IoU (%) at best EMA'),('small_at_best','Small-object mIoU (%) at best EMA'),('ece_at_best','ECE (%) at best EMA'),('peak_vram','Recorded peak training VRAM (GB, log units)'),('hours','Recorded training + validation hours')]:
         fig,ax=plt.subplots(figsize=(7.2,3.9)); names=[r['model'] for r in summary]; vals=[r[key] for r in summary]
         if key in ('best_ema','final_ema','boundary_at_best','small_at_best'):
-            ax.scatter(names,vals,c=[COLORS[k] for k in names],s=65,zorder=3)
+            ax.scatter([display_name(k) for k in names],vals,c=[COLORS[k] for k in names],s=65,zorder=3)
             ax.set_ylim(min(vals)-.23,max(vals)+.32)
             if key=='best_ema': ax.axhline(83.6,ls='--',color='0.4',label='Paper reference'); ax.set_ylim(83.45,max(vals)+.32); ax.legend(frameon=False)
         else:
-            ax.bar(names,vals,color=[COLORS[k] for k in names]); ax.set_ylim(0,max(vals)*1.2)
+            ax.bar([display_name(k) for k in names],vals,color=[COLORS[k] for k in names]); ax.set_ylim(0,max(vals)*1.2)
         for i,v in enumerate(vals): ax.annotate(f'{v:.3f}' if key!='hours' else f'{v:.2f}',(i,v),xytext=(0,6),textcoords='offset points',ha='center',fontsize=9)
         ax.set_ylabel(label); ax.grid(axis='y',alpha=.2); savefig(fig,'comparison_'+key)
-    ref=summary[0]['best_ema']; fig,ax=plt.subplots(figsize=(7,3.8)); labels=[r['model'] for r in summary[1:]]; ds=[r['best_ema']-ref for r in summary[1:]]
+    ref=summary[0]['best_ema']; fig,ax=plt.subplots(figsize=(7,3.8)); labels=[display_name(r['model']) for r in summary[1:]]; ds=[r['best_ema']-ref for r in summary[1:]]
     ax.barh(labels,ds,color=['#228833' if d>=0 else '#AA3377' for d in ds]); ax.axvline(0,color='0.4'); ax.set_xlabel('Best EMA mIoU difference vs F10 (percentage points)'); ax.grid(axis='x',alpha=.2); ax.set_xlim(-.30,.22)
     for i,d in enumerate(ds): ax.text(d+(.008 if d>=0 else -.008),i,f'{d:+.3f}',va='center',ha='left' if d>=0 else 'right')
     savefig(fig,'ablation_delta'); print('Recorded plots complete',flush=True)
@@ -184,25 +192,25 @@ def render():
         metrics.append(json.loads((base/k/'inference_summary.json').read_text()))
         with (base/k/'per_class.csv').open() as f: vals=[float(r['iou_percent']) for r in csv.DictReader(f)]
         cls.append(vals); cm=np.load(base/k/'confusion.npy'); norm=np.divide(cm,cm.sum(1,keepdims=True),out=np.zeros_like(cm,dtype=float),where=cm.sum(1,keepdims=True)>0)
-        fig,ax=plt.subplots(figsize=(8.2,7.5)); im=ax.imshow(norm,vmin=0,vmax=1,cmap='Blues'); ax.set_xticks(range(19),NAMES,rotation=65,ha='right'); ax.set_yticks(range(19),NAMES); ax.set(xlabel='Predicted class',ylabel='Ground-truth class',title=k+' — row-normalized confusion matrix'); fig.colorbar(im,ax=ax,shrink=.75); savefig(fig,'inference_confusion_'+k)
+        fig,ax=plt.subplots(figsize=(8.2,7.5)); im=ax.imshow(norm,vmin=0,vmax=1,cmap='Blues'); ax.set_xticks(range(19),NAMES,rotation=65,ha='right'); ax.set_yticks(range(19),NAMES); ax.set(xlabel='Predicted class',ylabel='Ground-truth class',title=display_name(k)+' — row-normalized confusion matrix'); fig.colorbar(im,ax=ax,shrink=.75); savefig(fig,'inference_confusion_'+k)
     writecsv(DEST/'tables'/'inference_only_summary.csv',metrics); writecsv(DEST/'tables'/'inference_per_class.csv',[{'class_name':n,**{k:float(cls[j][i]) for j,k in enumerate(completed)}} for i,n in enumerate(NAMES)])
-    fig,ax=plt.subplots(figsize=(12,6)); im=ax.imshow(np.asarray(cls),vmin=0,vmax=100,cmap='viridis',aspect='auto'); ax.set_xticks(range(19),NAMES,rotation=55,ha='right'); ax.set_yticks(range(len(completed)),completed)
+    fig,ax=plt.subplots(figsize=(12,6)); im=ax.imshow(np.asarray(cls),vmin=0,vmax=100,cmap='viridis',aspect='auto'); ax.set_xticks(range(19),NAMES,rotation=55,ha='right'); ax.set_yticks(range(len(completed)),[display_name(k) for k in completed])
     for j,vs in enumerate(cls):
         for i,v in enumerate(vs): ax.text(i,j,f'{v:.1f}',ha='center',va='center',fontsize=7,color='white' if v<65 else 'black')
     fig.colorbar(im,ax=ax,label='IoU (%)'); savefig(fig,'inference_class_iou_heatmap')
     if 'Baseline' in completed and 'A4' in completed:
-        delta=np.asarray(cls[completed.index('A4')])-np.asarray(cls[completed.index('Baseline')]); fig,ax=plt.subplots(figsize=(8,6)); ax.barh(NAMES,delta,color=np.where(delta>=0,'#228833','#AA3377')); ax.axvline(0,color='0.4'); ax.set_xlabel('A4 minus official checkpoint IoU (pp; independent protocol)'); savefig(fig,'inference_a4_vs_baseline_class_delta')
+        delta=np.asarray(cls[completed.index('A4')])-np.asarray(cls[completed.index('Baseline')]); fig,ax=plt.subplots(figsize=(8,6)); ax.barh(NAMES,delta,color=np.where(delta>=0,'#228833','#AA3377')); ax.axvline(0,color='0.4'); ax.set_xlabel('ProtoSMet-SSL minus official checkpoint IoU (pp; independent protocol)'); savefig(fig,'inference_a4_vs_baseline_class_delta')
     fig,ax=plt.subplots(figsize=(5,4.5)); ax.plot([0,1],[0,1],ls='--',color='0.5')
     for k in completed:
         with (base/k/'calibration.csv').open() as f: rr=[r for r in csv.DictReader(f) if int(r['count'])>0]
-        ax.plot([float(r['mean_confidence']) for r in rr],[float(r['accuracy']) for r in rr],marker='.',label=k,color=COLORS[k])
+        ax.plot([float(r['mean_confidence']) for r in rr],[float(r['accuracy']) for r in rr],marker='.',label=display_name(k),color=COLORS[k])
     ax.set(xlabel='Mean confidence',ylabel='Pixel accuracy',xlim=(0,1),ylim=(0,1)); ax.legend(frameon=False,fontsize=8); savefig(fig,'inference_reliability')
     for d in sorted((DEST/'qualitative').glob('*')):
         if not d.is_dir(): continue
         names=['RGB','GT']+[k+'_mask' for k in completed if (d/(k+'_mask.png')).exists()]; cols=3; nr=math.ceil(len(names)/cols)
         fig,axs=plt.subplots(nr,cols,figsize=(12,nr*2.4),squeeze=False)
         for ax in axs.flat: ax.axis('off')
-        for ax,n in zip(axs.flat,names): ax.imshow(Image.open(d/(n+'.png'))); ax.set_title(n.replace('_mask',''),fontsize=10)
+        for ax,n in zip(axs.flat,names): ax.imshow(Image.open(d/(n+'.png'))); ax.set_title(display_name(n.replace('_mask','')),fontsize=10)
         fig.tight_layout(pad=.5); dest=DEST/'qualitative_panels'; dest.mkdir(exist_ok=True); fig.savefig(dest/(d.name+'.png'),dpi=200,bbox_inches='tight'); plt.close(fig)
     from matplotlib.patches import Patch
     fig,ax=plt.subplots(figsize=(10,2)); ax.axis('off'); ax.legend(handles=[Patch(color=c/255,label=n) for n,c in zip(NAMES,PALETTE)],loc='center',ncol=5,frameon=False,fontsize=9); savefig(fig,'cityscapes_legend')

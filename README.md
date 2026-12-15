@@ -1,12 +1,15 @@
-# EviGeo-SSL — Semi-Supervised Semantic Segmentation
+# ProtoSMet-SSL: Prototype-Guided Structural Mixing and Metric-Aligned Optimization for Semi-Supervised Semantic Segmentation
+
+> **Naming and reproducibility:** ProtoSMet-SSL is the final research name of the selected A4 configuration. Earlier experiments were developed under the working name EviGeo-SSL. Historical experiment IDs, Python module names, configuration files, checkpoint names and release tags are intentionally retained for reproducibility.
+
 
 **Research implementation | Cityscapes | DINOv2-Base + DPT | Single-GPU training**
 
-EviGeo-SSL is a research extension of UniMatch V2 for semi-supervised semantic segmentation. It investigates prototype-guided pseudo-label recovery, structure-grounded mixing, metric-aligned optimization and gradient/EMA stabilization. The selected configuration is **A4 (EviGeo-SSL v2.2 candidate)**, which removes the high-resolution feature-distillation branch from the original full configuration F10.
+ProtoSMet-SSL is a research extension of UniMatch V2 for semi-supervised semantic segmentation. It investigates prototype-guided pseudo-label recovery, structure-grounded mixing, metric-aligned optimization and gradient/EMA stabilization. The selected configuration is **A4 (ProtoSMet-SSL, Ours)**, which removes the high-resolution feature-distillation branch from the original full configuration F10.
 
 | Selected model | Best validation mIoU | Published reference | Improvement |
 |:--|--:|--:|--:|
-| **A4 — EviGeo-SSL** | **84.522%** | 83.600% | **+0.922 pp** |
+| **ProtoSMet-SSL (Ours / A4)** | **84.522%** | 83.600% | **+0.922 pp** |
 
 All six full experiments (F10 and five ablations) completed 180 epochs. Results are measured on the 500-image Cityscapes validation set with the official 1/16 labeled partition; they are not Cityscapes test-server scores. Training and model selection use seed 2026 only.
 
@@ -71,7 +74,7 @@ Protocol: 2,975 training images (186 labeled + 2,789 unlabeled), 500 validation 
 | A1 — w/o DPR | ✗ | ✓ | ✓ | ✓ | 84.240 | 83.449 | -0.155 |
 | A2 — w/o MAB | ✓ | ✓ | ✗ | ✓ | 84.191 | 83.573 | -0.204 |
 | A3 — w/o SGMix | ✓ | ✗ | ✓ | ✓ | 84.290 | 83.646 | -0.105 |
-| **A4 — selected (OURS)** | ✓ | ✓ | ✓ | ✗ | **84.522** | **83.982** | **+0.127** |
+| **ProtoSMet-SSL (Ours / A4)** | ✓ | ✓ | ✓ | ✗ | **84.522** | **83.982** | **+0.127** |
 | A5 — w/o SGMix and HR-FD | ✓ | ✗ | ✓ | ✗ | 84.438 | 83.883 | +0.043 |
 
 ### Additional measurements
@@ -82,7 +85,7 @@ Protocol: 2,975 training images (186 labeled + 2,789 unlabeled), 500 validation 
 | A1 | 84.011 | 53.416 | 78.275 | 1.6925 | 14.264 | 35.63 | 78 |
 | A2 | 83.939 | 52.827 | 77.892 | 1.4900 | 14.374 | 36.38 | 59 |
 | A3 | 83.964 | 53.208 | 77.976 | 1.4895 | 14.556 | 37.32 | 50 |
-| **A4** | **84.246** | 53.447 | 78.344 | **1.4453** | 13.060 | **35.06** | 49 |
+| **ProtoSMet-SSL (A4)** | **84.246** | 53.447 | 78.344 | **1.4453** | 13.060 | **35.06** | 49 |
 | A5 | 84.155 | 53.469 | **78.439** | 1.6457 | **13.053** | 36.04 | 66 |
 
 Boundary IoU, small-object mIoU and ECE (%) refer to the best EMA epoch. Best Student is independently maximized over epochs. Timing includes training and validation; memory figures are training log values, not minimum hardware requirements. A4 is the highest-mIoU observed configuration, with approximately 10.4% lower logged peak training memory and 6.6% shorter training time than F10. The removal of HR-FeatDistill does not imply a measured inference speedup.
@@ -144,7 +147,7 @@ The mask-only panel compares the first three available examples in sorted order 
 | A1 | [`a1_full_no_dpr_v2_1_s2026.yaml`](configs/experiments/a1_full_no_dpr_v2_1_s2026.yaml) |
 | A2 | [`a2_full_no_mab_loss_v2_1_s2026.yaml`](configs/experiments/a2_full_no_mab_loss_v2_1_s2026.yaml) |
 | A3 | [`a3_full_no_sgmix_v2_1_s2026.yaml`](configs/experiments/a3_full_no_sgmix_v2_1_s2026.yaml) |
-| **A4** | [`a4_full_no_featdistill_v2_1_s2026.yaml`](configs/experiments/a4_full_no_featdistill_v2_1_s2026.yaml) |
+| **ProtoSMet-SSL (A4)** | [`a4_full_no_featdistill_v2_1_s2026.yaml`](configs/experiments/a4_full_no_featdistill_v2_1_s2026.yaml) |
 | A5 | [`a5_full_no_sgmix_no_featdistill_v2_1_s2026.yaml`](configs/experiments/a5_full_no_sgmix_no_featdistill_v2_1_s2026.yaml) |
 
 ## Installation
@@ -152,8 +155,8 @@ The mask-only panel compares the first three available examples in sorted order 
 The recorded environment is Ubuntu 22.04, Python 3.10, PyTorch 2.10.0+cu128, CUDA runtime 12.8 and NVIDIA A100-SXM4-80GB. The logged selected-model peak training memory was about 13.06 GB; a different GPU/driver may require adaptations. Linux with a supported NVIDIA CUDA GPU is recommended. Inference can also run on CPU via the single-image helper, but will be much slower. No GPU is needed to browse results or regenerate training-history plots.
 
 ```bash
-git clone --branch unimatch-v2-evigeo --single-branch https://github.com/MahdiKhSh/Abrishami.git EviGeo-SSL
-cd EviGeo-SSL
+git clone --branch unimatch-v2-evigeo --single-branch https://github.com/MahdiKhSh/Abrishami.git ProtoSMet-SSL
+cd ProtoSMet-SSL
 python3.10 -m venv .venv
 source .venv/bin/activate
 python -m pip install --upgrade pip
@@ -286,7 +289,7 @@ The portable plotting entry point automatically uses the final snapshot's epoch 
 
 - This is a research handoff and single-seed evaluation, not a claim of statistical significance or a new benchmark-wide state of the art. The selected architecture was chosen after examining validation ablations. No independent Cityscapes test-server result or multi-seed confidence interval is reported.
 - Original upstream method and implementation: [UniMatch V2](https://github.com/LiheYoung/UniMatch-V2). Pretrained backbone: [DINOv2](https://github.com/facebookresearch/dinov2). Dataset: [Cityscapes](https://www.cityscapes-dataset.com/). Respect their respective licenses and dataset conditions; existing license files are retained.
-- The original upstream documentation is preserved in [docs/handoff/UPSTREAM_README.md](docs/handoff/UPSTREAM_README.md). No fabricated publication DOI or acceptance status is assigned to EviGeo-SSL.
+- The original upstream documentation is preserved in [docs/handoff/UPSTREAM_README.md](docs/handoff/UPSTREAM_README.md). No fabricated publication DOI or acceptance status is assigned to ProtoSMet-SSL.
 - Training-code provenance: `d62e2553824335389d6456e9770065d878a2935c` (lazy-import fix present during full training). Final results snapshot commit: `2471a90d81c8e269f7073d6ebc37491496b4304e`. See snapshot `provenance.json` and SHA256 manifests for split/checkpoint integrity.
 
-**Research project: EviGeo-SSL — Mahdi Khori Shandiz.**
+**Research project: ProtoSMet-SSL — Mahdi Khori Shandiz.**
